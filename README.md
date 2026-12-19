@@ -1,6 +1,6 @@
 # Laser Bounce Arena
 
-A **simultaneous turn-based** multiplayer laser ricochet game. Two to four players, each a glowing token with their country flag, secretly plan a move and a laser aim every turn. The authoritative server then resolves every move and ricocheting beam at once, and every client animates the same result. Latency never decides a match, so a player in Lagos and a player in Chicago are on equal footing.
+A **simultaneous turn-based** multiplayer laser ricochet game. Two to four players, each a puck carrying their country flag, secretly plan a move and a laser aim every turn. The authoritative server then resolves every move and ricocheting beam at once, and every client animates the same result. Latency never decides a match, so a player in Lagos and a player in Chicago are on equal footing.
 
 Built for short-form video: punchy canvas effects, a slow-mo **instant replay** of the winning shot, a **creator mode** for clean screen recordings, and a **shareable victory card** ("Nigeria just knocked out the USA in 3 rounds").
 
@@ -60,6 +60,17 @@ src/
 - **Deterministic animation.** Clients animate the server's resolution data. Nothing is simulated client-side that could disagree.
 - **Mobile-network resilience.** Socket.io uses WebSocket with a long-polling fallback and generous heartbeats. Sessions survive reconnects: a returning player gets a full `match:sync`. Disconnected players are bot-piloted for up to 45s before they forfeit.
 - **Hosting tip:** put the server in a region between your audiences. London or Frankfurt is roughly equidistant from the US East Coast and West Africa.
+
+## Visual design
+
+A physical board game on a dark table, styled like a sports broadcast rather than a neon arcade:
+
+- **Shell**: graphite surfaces (`#101216` → `#282C33`), warm off-white text, one signal-yellow accent (`#FFD23F`) reserved for the primary action. Tokens live in `:root` in `src/client/styles.css`.
+- **Board**: warm paper squares, a raised graphite rail (the reflective walls), raised blocks and framed mirrors with a glass edge. Lasers are solid team-coloured lines with a white core; no additive glow, so they read on the light surface.
+- **Type**: Barlow Condensed (display, scores, callouts) and Inter (interface), bundled with `@fontsource` so canvas exports render the same everywhere.
+- **Team colours**: blue `#3A7BFF`, coral `#FF5247`, green `#14A874`, violet `#9D6BFF` (`PLAYER_COLORS`). Overcharge is orange `#FF8A1F`.
+- **Callouts** (turn, hit, K.O., winner) are slanted broadcast plates drawn on the canvas, so screen recordings capture them.
+- **Controls**: tap a highlighted tile to move, tap anywhere else on the board to aim, then lock in. Keyboard: WASD, Q/E, O, Space.
 
 ## Viral features
 - **Global country leaderboard.** Live via socket broadcast and `GET /api/leaderboard`. Ranked = matches with 2+ humans. Set `COUNT_BOT_MATCHES=1` to count bot games too.

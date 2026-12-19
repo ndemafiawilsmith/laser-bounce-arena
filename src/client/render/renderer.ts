@@ -8,16 +8,20 @@ import { sfx } from '../game/sfx';
 import {
   beamPointsUntil,
   drawAimPreview,
+  DISPLAY_FONT,
   drawArena,
   drawBackdrop,
-  drawBanner,
   drawBeam,
   drawFlagRect,
+  drawPlate,
   drawToken,
   hexA,
   Layout,
   PALETTE,
+  roundRect,
+  textOn,
   TokenStyle,
+  UI_FONT,
 } from './draw';
 
 interface Particle {
@@ -45,6 +49,7 @@ interface Banner {
   dur: number;
   size: number;
   y: number;
+  sub?: string;
 }
 
 const ease = (t: number) => 1 - Math.pow(1 - Math.min(1, Math.max(0, t)), 3);
@@ -111,7 +116,7 @@ export class Renderer {
   }
 
   private baseLayout(m: MatchState): Layout {
-    const pad = 0.6;
+    const pad = 0.4;
     const cell = Math.floor(Math.min(this.w / (m.arena.w + pad * 2), this.h / (m.arena.h + pad * 2)) * 100) / 100;
     return {
       cell,
@@ -179,8 +184,10 @@ export class Renderer {
     this.rings.push({ x, y, life: dur, max: dur, color, maxR });
   }
 
-  private banner(text: string, color: string, dur = 1100, size = 0.11, y = 0.5) {
-    this.banners.push({ text, color, start: performance.now(), dur, size, y });
+  private banner(text: string, color: string, dur = 1100, size = 0.11, y = 0.5, sub?: string) {
+    // one callout at a time reads better than a pile of overlapping plates
+    this.banners = this.banners.filter((b) => b.size > size);
+    this.banners.push({ text, color, start: performance.now(), dur, size, y, sub });
   }
 
   private updateEffects(dt: number) {
@@ -202,7 +209,6 @@ export class Renderer {
   private drawEffects(L: Layout) {
     const ctx = this.ctx;
     ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
     for (const p of this.particles) {
       const a = p.life / p.max;
       ctx.fillStyle = hexA(p.color, a);
@@ -251,9 +257,9 @@ export class Renderer {
 
     if (m.phase === 'planning' && m.turn !== this.bannerTurn) {
       this.bannerTurn = m.turn;
-      if (m.turn === SUDDEN_DEATH_TURN) this.banner('SUDDEN DEATH', PALETTE.danger, 1500, 0.1);
-      else if (m.turn === MAX_TURNS) this.banner('FINAL TURN', '#FFE600', 1400, 0.1);
-      else this.banner(`TURN ${m.turn}`, '#FFFFFF', 900, 0.08, 0.5);
+      if (m.turn === SUDDEN_DEATH_TURN) this.banner('SUDDEN DEATH', PALETTE.danger, 1700, 0.095, 0.5, 'Every hit is a knockout');
+      else if (m.turn === MAX_TURNS) this.banner('FINAL TURN', PALETTE.brand, 1500, 0.095, 0.5, 'Most HP wins if nobody falls');
+      else this.banner(`TURN ${m.turn}`, PALETTE.ink, 950, 0.075, 0.5);
     }
 
     const base = this.baseLayout(m);
@@ -270,7 +276,7 @@ export class Renderer {
     ctx.restore();
 
     if (this.flash.a > 0) {
-      ctx.fillStyle = hexA(this.flash.color, this.flash.a * 0.35);
+      ctx.fillStyle = hexA(this.flash.color, this.flash.a * 0.18);
       ctx.fillRect(0, 0, this.w, this.h);
     }
     if (a?.replay) this.drawReplayChrome(m, a, now);
@@ -338,12 +344,15 @@ export class Renderer {
           const y = me.pos.y + MOVE_VECS[d].y;
           if (!isWalkable(m.arena, x, y) || occupied.has(`${x},${y}`)) continue;
           const hovered = this.hover?.x === x && this.hover?.y === y;
-          ctx.fillStyle = hexA(me.color, hovered ? 0.22 : 0.1);
-          ctx.fillRect(L.ox + x * L.cell + 2, L.oy + y * L.cell + 2, L.cell - 4, L.cell - 4);
-          ctx.strokeStyle = hexA(me.color, 0.45);
-          ctx.setLineDash([L.cell * 0.1, L.cell * 0.08]);
-          ctx.lineWidth = Math.max(1, L.cell * 0.03);
-          ctx.strokeRect(L.ox + x * L.cell + 3, L.oy + y * L.cell + 3, L.cell - 6, L.cell - 6);
+          const chosen = m.plan.move === d;
+          const inset = L.cell * 0.08;
+          ctx.fillStyle = hexA(me.color, chosen ? 0.3 : hovered ? 0.24 : 0.13);
+          roundRect(ctx, L.ox + x * L.cell + inset, L.oy + y * L.cell + inset, L.cell - inset * 2, L.cell - inset * 2, L.cell * 0.14);
+          ctx.fill();
+          ctx.strokeStyle = hexA(me.color, chosen ? 0.9 : 0.55);
+          ctx.lineWidth = Math.max(1, L.cell * 0.035);
+          if (!chosen) ctx.setLineDash([L.cell * 0.09, L.cell * 0.07]);
+          ctx.stroke();
           ctx.setLineDash([]);
         }
       }
@@ -355,7 +364,7 @@ export class Renderer {
         drawAimPreview(ctx, L, beam.points, me.color, overcharge, now);
         if (stoppedAt) {
           const self = stoppedAt.x === dest.x && stoppedAt.y === dest.y;
-          this.drawReticle(L, stoppedAt.x + 0.5, stoppedAt.y + 0.5, self ? PALETTE.danger : '#FFFFFF', now, self ? 'SELF!' : '');
+          this.drawReticle(L, stoppedAt.x + 0.5, stoppedAt.y + 0.5, self ? PALETTE.danger : PALETTE.ink, now, self ? 'HITS YOU' : '');
         }
       }
       if (m.plan.move) {
@@ -376,20 +385,16 @@ export class Renderer {
     const r = L.cell * (0.48 + 0.04 * Math.sin(now / 150));
     ctx.save();
     ctx.strokeStyle = color;
-    ctx.lineWidth = Math.max(1.5, L.cell * 0.04);
+    ctx.lineWidth = Math.max(2, L.cell * 0.06);
+    ctx.lineCap = 'round';
     for (let i = 0; i < 4; i++) {
       const a0 = (i * Math.PI) / 2 + now / 900;
       ctx.beginPath();
       ctx.arc(px, py, r, a0, a0 + Math.PI / 4);
       ctx.stroke();
     }
-    if (label) {
-      ctx.fillStyle = color;
-      ctx.font = `900 ${Math.round(L.cell * 0.26)}px system-ui, sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.fillText(label, px, py - r - L.cell * 0.1);
-    }
     ctx.restore();
+    if (label) drawPlate(ctx, label, px, py - r - L.cell * 0.32, L.cell * 0.3, color, 1, 1);
   }
 
   private drawAnim(m: MatchState, a: AnimState, L: Layout, now: number) {
@@ -417,7 +422,7 @@ export class Renderer {
         const v = MOVE_VECS[mv.attempt];
         const k = Math.sin(Math.PI * Math.min(1, Math.max(0, moveK))) * 0.32;
         pos.set(b.id, { x: mv.from.x + 0.5 + v.x * k, y: mv.from.y + 0.5 + v.y * k });
-        if (moveK > 0.5) fire(`bump:${b.id}`, () => this.burst(mv.from.x + 0.5 + v.x * 0.4, mv.from.y + 0.5 + v.y * 0.4, '#9fb7d8', 6, 1.5));
+        if (moveK > 0.5) fire(`bump:${b.id}`, () => this.burst(mv.from.x + 0.5 + v.x * 0.4, mv.from.y + 0.5 + v.y * 0.4, '#7A808A', 6, 1.5));
       } else {
         const e = ease(moveK);
         pos.set(b.id, { x: mv.from.x + 0.5 + (mv.to.x - mv.from.x) * e, y: mv.from.y + 0.5 + (mv.to.y - mv.from.y) * e });
@@ -430,8 +435,8 @@ export class Renderer {
         const oc = res.beams.some((b) => b.overcharge);
         sfx.play(oc ? 'overcharge' : 'zap');
         if (oc) {
-          this.banner('OVERCHARGE!', '#FFD54A', 1000, 0.1, 0.22);
-          this.flash = { a: 0.6, color: '#FFD54A' };
+          this.banner('OVERCHARGE', PALETTE.overcharge, 1000, 0.085, 0.2);
+          this.flash = { a: 0.6, color: PALETTE.overcharge };
         }
       });
     }
@@ -463,8 +468,9 @@ export class Renderer {
         fire(`end${i}`, () => {
           const last = b.points[b.points.length - 1];
           if (b.end === 'blocked' || b.end === 'clash') {
-            this.burst(last.x, last.y, '#FFFFFF', 18, 3.5, 0.06);
-            this.ring(last.x, last.y, '#FFFFFF', 0.7, 0.35);
+            this.burst(last.x, last.y, PALETTE.ink, 14, 3.5, 0.055);
+            this.burst(last.x, last.y, PALETTE.brand, 10, 3, 0.05);
+            this.ring(last.x, last.y, PALETTE.ink, 0.7, 0.35);
             sfx.play('clash');
           } else if (b.end === 'absorbed') {
             this.burst(last.x, last.y, color, 8, 1.8, 0.05);
@@ -485,16 +491,24 @@ export class Renderer {
         const p = pos.get(h.targetId) ?? { x: 0, y: 0 };
         const color = target?.color ?? '#FFFFFF';
         this.burst(p.x, p.y, color, h.ko ? 60 : 28, h.ko ? 6 : 4, h.ko ? 0.09 : 0.07);
-        this.burst(p.x, p.y, '#FFFFFF', h.ko ? 25 : 10, h.ko ? 4 : 3, 0.05);
+        this.burst(p.x, p.y, PALETTE.ink, h.ko ? 18 : 8, h.ko ? 4 : 3, 0.045);
         this.ring(p.x, p.y, color, h.ko ? 2.2 : 1.2, h.ko ? 0.8 : 0.5);
         this.shake = h.ko ? 1.2 : 0.6;
-        this.flash = { a: h.ko ? 0.8 : 0.35, color: h.overcharge ? '#FFD54A' : color };
+        this.flash = { a: h.ko ? 0.8 : 0.35, color: h.overcharge ? PALETTE.overcharge : '#FFFFFF' };
         sfx.play(h.ko ? 'ko' : 'hit');
         if (h.ko) {
           const self = h.shooterId === h.targetId;
-          this.banner(self ? 'SELF K.O.!' : h.overcharge ? 'OVERCHARGE K.O.!' : 'K.O.!', h.overcharge ? '#FFD54A' : PALETTE.danger, 1300, 0.14, 0.5);
+          const name = target ? countryName(target.country).toUpperCase() : '';
+          this.banner(
+            self ? 'SELF K.O.' : h.overcharge ? 'OVERCHARGE K.O.' : 'K.O.',
+            h.overcharge ? PALETTE.overcharge : PALETTE.danger,
+            1400,
+            0.13,
+            0.5,
+            self ? `${name} hit their own shot` : `${name} is out`,
+          );
         } else if (h.damage > 0) {
-          this.banner('HIT!', color, 600, 0.08, 0.36);
+          this.banner('HIT', color, 650, 0.07, 0.34);
         }
       });
     }
@@ -522,9 +536,12 @@ export class Renderer {
     this.banners = this.banners.filter((b) => now - b.start < b.dur);
     for (const b of this.banners) {
       const k = (now - b.start) / b.dur;
-      const pop = k < 0.15 ? 0.6 + (k / 0.15) * 0.5 : k < 0.25 ? 1.1 - ((k - 0.15) / 0.1) * 0.1 : 1;
+      const pop = k < 0.12 ? 0.85 + (k / 0.12) * 0.2 : k < 0.2 ? 1.05 - ((k - 0.12) / 0.08) * 0.05 : 1;
       const alpha = k > 0.75 ? 1 - (k - 0.75) / 0.25 : 1;
-      drawBanner(this.ctx, b.text, this.w / 2, this.h * b.y, size * b.size, b.color, alpha, pop);
+      drawPlate(this.ctx, b.text, this.w / 2, this.h * b.y, size * b.size, b.color, alpha, pop, {
+        textColor: textOn(b.color),
+        sub: b.sub,
+      });
     }
   }
 
@@ -535,84 +552,142 @@ export class Renderer {
     const fadeOut = remaining < 400 ? remaining / 400 : 1;
     ctx.save();
     ctx.globalAlpha = Math.max(0, fadeOut);
-    ctx.fillStyle = 'rgba(3, 4, 8, 0.82)';
+    ctx.fillStyle = hexA(PALETTE.table, 0.94);
     ctx.fillRect(0, 0, this.w, this.h);
 
     const n = m.players.length;
     const size = Math.min(this.w, this.h);
-    const fw = Math.min(size * (n > 2 ? 0.26 : 0.34), 260);
-    const fh = fw * 0.75;
-    const cols = n > 2 ? 2 : 2;
+    const cols = 2;
     const rows = Math.ceil(n / cols);
-    const gapX = fw * (n > 2 ? 0.5 : 0.9);
-    const gapY = fh * 0.9;
+    const fw = Math.min(size * (n > 2 ? 0.3 : 0.36), 240);
+    const fh = fw * 0.75;
+    const cardPad = fw * 0.07;
+    const cardW = fw + cardPad * 2;
+    const cardH = fh + cardPad * 2 + fw * 0.42;
+    const gapX = Math.max(size * 0.12, fw * 0.32);
+    const gapY = fw * 0.18;
+
+    ctx.fillStyle = PALETTE.muted;
+    ctx.font = `700 ${Math.round(Math.max(11, size * 0.03))}px ${UI_FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const top = this.h / 2 - (rows * cardH + (rows - 1) * gapY) / 2;
+    ctx.fillText(m.mode === 'bots' ? 'PRACTICE MATCH' : 'MATCH FOUND', this.w / 2, top - size * 0.07);
+
     m.players.forEach((p, i) => {
       const col = i % cols;
       const row = Math.floor(i / cols);
-      const slide = ease(elapsed / 500 - i * 0.12);
-      const x = this.w / 2 + (col === 0 ? -1 : 1) * (gapX / 2 + fw / 2) * slide + (col === 0 ? -1 : 1) * (1 - slide) * this.w * 0.5;
-      const y = this.h / 2 + (row - (rows - 1) / 2) * (fh + gapY);
+      const dir = col === 0 ? -1 : 1;
+      const slide = ease(elapsed / 520 - i * 0.1);
+      const restX = this.w / 2 + dir * (gapX / 2 + cardW / 2);
+      const x = restX + dir * (1 - slide) * this.w * 0.6;
+      const y = top + row * (cardH + gapY);
       ctx.save();
-      ctx.shadowColor = p.color;
-      ctx.shadowBlur = fw * 0.25;
-      ctx.fillStyle = p.color;
-      ctx.fillRect(x - fw / 2 - 4, y - fh / 2 - 4, fw + 8, fh + 8);
+      ctx.globalAlpha *= Math.min(1, slide * 1.5);
+      ctx.shadowColor = 'rgba(0,0,0,0.4)';
+      ctx.shadowBlur = fw * 0.15;
+      ctx.shadowOffsetY = fw * 0.04;
+      ctx.fillStyle = '#1B1E24';
+      roundRect(ctx, x - cardW / 2, y, cardW, cardH, fw * 0.08);
+      ctx.fill();
       ctx.restore();
-      drawFlagRect(ctx, p.country, x - fw / 2, y - fh / 2, fw, fh);
+      ctx.save();
+      ctx.globalAlpha *= Math.min(1, slide * 1.5);
+      ctx.fillStyle = p.color;
+      roundRect(ctx, x - cardW / 2, y, cardW, fw * 0.035, fw * 0.02);
+      ctx.fill();
+      drawFlagRect(ctx, p.country, x - fw / 2, y + cardPad, fw, fh, fw * 0.05);
       ctx.fillStyle = PALETTE.text;
-      ctx.font = `900 ${Math.round(fw * 0.13)}px system-ui, sans-serif`;
       ctx.textAlign = 'center';
-      ctx.fillText(countryName(p.country).toUpperCase(), x, y + fh / 2 + fw * 0.2);
-      ctx.fillStyle = hexA(p.color, 0.95);
-      ctx.font = `700 ${Math.round(fw * 0.1)}px system-ui, sans-serif`;
-      ctx.fillText(p.id === m.youId ? `${p.name} (YOU)` : p.name, x, y + fh / 2 + fw * 0.34);
+      ctx.textBaseline = 'alphabetic';
+      let label = countryName(p.country).toUpperCase();
+      let fs = Math.round(fw * 0.16);
+      ctx.font = `800 ${fs}px ${DISPLAY_FONT}`;
+      while (ctx.measureText(label).width > fw && fs > 10) {
+        fs -= 1;
+        ctx.font = `800 ${fs}px ${DISPLAY_FONT}`;
+      }
+      ctx.fillText(label, x, y + cardPad + fh + fw * 0.2);
+      ctx.fillStyle = p.id === m.youId ? p.color : PALETTE.muted;
+      ctx.font = `600 ${Math.round(fw * 0.085)}px ${UI_FONT}`;
+      label = p.id === m.youId ? `${p.name} · You` : p.name;
+      ctx.fillText(label, x, y + cardPad + fh + fw * 0.33);
+      ctx.restore();
     });
-    const vsK = ease((elapsed - 350) / 300);
-    drawBanner(ctx, 'VS', this.w / 2, this.h / 2, size * 0.12, '#FFFFFF', vsK, 0.6 + vsK * 0.4);
+
+    const vsK = ease((elapsed - 380) / 280);
+    if (vsK > 0) {
+      const r = fw * 0.17 * (0.7 + vsK * 0.3);
+      const cy = top + (rows * cardH + (rows - 1) * gapY) / 2;
+      ctx.save();
+      ctx.globalAlpha *= vsK;
+      ctx.fillStyle = PALETTE.brand;
+      ctx.beginPath();
+      ctx.arc(this.w / 2, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = PALETTE.ink;
+      ctx.font = `italic 800 ${Math.round(r * 0.95)}px ${DISPLAY_FONT}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('VS', this.w / 2 - r * 0.03, cy + r * 0.04);
+      ctx.restore();
+    }
     ctx.restore();
-    if (remaining < 700 && remaining > 0) drawBanner(ctx, 'FIGHT!', this.w / 2, this.h * 0.82, size * 0.1, '#39FF14', 1, 1);
+    if (remaining < 750 && remaining > 0) {
+      const k = 1 - remaining / 750;
+      drawPlate(ctx, 'GO', this.w / 2, this.h * 0.86, size * 0.09, PALETTE.brand, Math.min(1, k * 4), 0.9 + Math.min(1, k * 4) * 0.1, {
+        textColor: PALETTE.ink,
+      });
+    }
   }
 
   private drawReplayChrome(m: MatchState, a: AnimState, now: number) {
     const ctx = this.ctx;
-    const bar = this.h * 0.07;
+    const bar = Math.max(34, this.h * 0.065);
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, this.w, bar);
     ctx.fillRect(0, this.h - bar, this.w, bar);
-    const size = Math.min(this.w, this.h);
-    const blink = Math.floor(now / 500) % 2 === 0;
+    const fs = Math.round(Math.max(14, bar * 0.42));
     ctx.save();
-    ctx.font = `900 ${Math.round(Math.max(14, size * 0.045))}px system-ui, sans-serif`;
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
-    if (blink) {
-      ctx.fillStyle = PALETTE.danger;
-      ctx.beginPath();
-      ctx.arc(bar * 0.6, bar / 2, bar * 0.16, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    const blink = Math.floor(now / 600) % 2 === 0;
+    ctx.fillStyle = blink ? PALETTE.danger : hexA(PALETTE.danger, 0.35);
+    ctx.beginPath();
+    ctx.arc(bar * 0.55, bar / 2, bar * 0.13, 0, Math.PI * 2);
+    ctx.fill();
     ctx.fillStyle = '#FFFFFF';
-    ctx.fillText('INSTANT REPLAY', bar * 0.95, bar / 2);
+    ctx.font = `italic 800 ${fs}px ${DISPLAY_FONT}`;
+    ctx.fillText('INSTANT REPLAY', bar * 0.85, bar / 2 + 1);
     ctx.textAlign = 'right';
-    ctx.fillStyle = hexA('#FFFFFF', 0.6);
-    ctx.fillText(`TURN ${a.res.turn}`, this.w - bar * 0.5, bar / 2);
+    ctx.fillStyle = PALETTE.muted;
+    ctx.font = `700 ${Math.round(fs * 0.8)}px ${DISPLAY_FONT}`;
+    ctx.fillText(`TURN ${a.res.turn}`, this.w - bar * 0.5, bar / 2 + 1);
     const beam = a.focusBeam != null ? a.res.beams[a.focusBeam] : null;
     if (beam) {
       const shooter = m.players.find((p) => p.id === beam.shooterId);
       ctx.textAlign = 'center';
+      const country = shooter ? countryName(shooter.country).toUpperCase() : '';
+      const shot = `${beam.bounces}-BOUNCE ${beam.overcharge ? 'OVERCHARGE ' : ''}SHOT`;
+      ctx.font = `800 ${fs}px ${DISPLAY_FONT}`;
+      const w1 = ctx.measureText(country + '  ').width;
+      const w2 = ctx.measureText(shot).width;
+      const x0 = this.w / 2 - (w1 + w2) / 2;
+      ctx.textAlign = 'left';
       ctx.fillStyle = shooter?.color ?? '#FFFFFF';
-      const label = `${shooter ? countryName(shooter.country).toUpperCase() : ''} · ${beam.bounces}-BOUNCE ${beam.overcharge ? 'OVERCHARGE ' : ''}SHOT`;
-      ctx.fillText(label, this.w / 2, this.h - bar / 2);
+      ctx.fillText(country, x0, this.h - bar / 2 + 1);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText(shot, x0 + w1, this.h - bar / 2 + 1);
     }
     ctx.restore();
   }
 
-  private drawWinnerBanner(m: MatchState, now: number) {
+  private drawWinnerBanner(m: MatchState, _now: number) {
     const s = m.summary!;
     const w = m.players.find((p) => p.id === s.winnerId) ?? s.players.find((p) => p.id === s.winnerId);
     const size = Math.min(this.w, this.h);
     const text = w ? `${countryName(w.country).toUpperCase()} WINS` : 'DRAW';
-    const pulse = 1 + 0.03 * Math.sin(now / 200);
-    drawBanner(this.ctx, text, this.w / 2, this.h * 0.12, size * 0.085, w?.color ?? '#FFFFFF', 1, pulse);
+    const color = w?.color ?? PALETTE.ink;
+    drawPlate(this.ctx, text, this.w / 2, this.h * 0.1, size * 0.075, color, 1, 1, { textColor: textOn(color) });
   }
 }

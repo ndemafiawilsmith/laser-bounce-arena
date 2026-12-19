@@ -46,9 +46,9 @@ export function buildHeadline(summary: MatchSummary, history: TurnResolution[]):
   const selfKo = !!shot && shot.end === 'hit' && shot.hitPlayerId === shot.shooterId;
   const chips: string[] = [];
   if (shot) {
-    if (selfKo) chips.push('🤦 SELF K.O.');
+    if (selfKo) chips.push('SELF K.O.');
     else {
-      if (shot.overcharge) chips.push('⚡ OVERCHARGE KO');
+      if (shot.overcharge) chips.push('OVERCHARGE K.O.');
       chips.push(shot.bounces > 0 ? `${shot.bounces}-BOUNCE BANK SHOT` : 'DIRECT HIT');
     }
   }

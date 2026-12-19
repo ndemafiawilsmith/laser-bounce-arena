@@ -1,171 +1,207 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { MAX_HP, MAX_TURNS } from '../../shared/constants';
 import { countryName } from '../../shared/countries';
-import { AIM_DIRS, AimDir, MoveDir } from '../../shared/types';
+import { AIM_DIRS, AimDir, MoveDir, PlayerPublic } from '../../shared/types';
 import { controller } from '../game/controller';
 import { useGame } from '../game/useGame';
+import { IS_OFFLINE } from '../net/socket';
 import { Renderer } from '../render/renderer';
 import { Flag } from './Flag';
+import { IconBolt, IconCheck, IconClose, IconMute, IconSound, IconWifiOff } from './Icons';
 import { Results } from './Results';
 
-const AIM_ARROWS: Record<AimDir, string> = { N: '↑', NE: '↗', E: '→', SE: '↘', S: '↓', SW: '↙', W: '←', NW: '↖' };
-const AIM_GRID: (AimDir | null)[] = ['NW', 'N', 'NE', 'W', null, 'E', 'SW', 'S', 'SE'];
-const MOVE_GRID: (MoveDir | 'stay' | null)[] = [null, 'N', null, 'W', 'stay', 'E', null, 'S', null];
-const MOVE_ARROWS: Record<MoveDir, string> = { N: '↑', E: '→', S: '↓', W: '←' };
+const MOVE_WORDS: Record<MoveDir, string> = { N: 'up', E: 'right', S: 'down', W: 'left' };
+const AIM_WORDS: Record<AimDir, string> = {
+  N: 'up',
+  NE: 'up-right',
+  E: 'right',
+  SE: 'down-right',
+  S: 'down',
+  SW: 'down-left',
+  W: 'left',
+  NW: 'up-left',
+};
 
-function TimerBar() {
-  const ref = useRef<HTMLDivElement>(null);
-  const label = useRef<HTMLSpanElement>(null);
+/** Seconds left in the planning window, written straight to the DOM every frame. */
+function useCountdown(barRef: React.RefObject<HTMLDivElement>, labelRef: React.RefObject<HTMLSpanElement>) {
   useEffect(() => {
     let raf = 0;
     const loop = () => {
       raf = requestAnimationFrame(loop);
       const m = controller.state.match;
-      if (!ref.current || !label.current || !m) return;
+      if (!m) return;
       const planning = m.phase === 'planning';
       const remaining = Math.max(0, m.deadline - performance.now());
       const k = planning ? remaining / m.totalMs : 0;
-      ref.current.style.transform = `scaleX(${k})`;
-      ref.current.classList.toggle('urgent', planning && remaining < 3000);
-      label.current.textContent = planning ? `${Math.ceil(remaining / 1000)}` : '';
+      const urgent = planning && remaining < 3000;
+      if (barRef.current) {
+        barRef.current.style.transform = `scaleX(${k})`;
+        barRef.current.classList.toggle('urgent', urgent);
+      }
+      if (labelRef.current) {
+        labelRef.current.textContent = planning ? `${Math.ceil(remaining / 1000)}s` : '';
+        labelRef.current.classList.toggle('urgent', urgent);
+      }
     };
     loop();
     return () => cancelAnimationFrame(raf);
-  }, []);
+  }, [barRef, labelRef]);
+}
+
+function PlayerCard({ p, isYou, locked, mirrored }: { p: PlayerPublic; isYou: boolean; locked: boolean; mirrored: boolean }) {
   return (
-    <div className="timer">
-      <div className="timer-fill" ref={ref} />
-      <span className="timer-label" ref={label} />
+    <div
+      className={`pcard ${p.alive ? '' : 'out'} ${isYou ? 'you' : ''} ${mirrored ? 'mirror' : ''}`}
+      style={{ '--c': p.color } as React.CSSProperties}
+    >
+      <div className="pc-flag">
+        <Flag code={p.country} size={30} round />
+        {locked && (
+          <span className="pc-badge" title="Locked in">
+            <IconCheck size={10} strokeWidth={3.5} />
+          </span>
+        )}
+      </div>
+      <div className="pc-text">
+        <div className="pc-name">
+          <span className="pc-name-text">{isYou ? 'You' : p.name}</span>
+          {!p.connected && (
+            <span className="pc-dc" title="Reconnecting · on autopilot">
+              <IconWifiOff size={12} />
+            </span>
+          )}
+        </div>
+        <div className="pc-country">{p.alive ? countryName(p.country) : 'Knocked out'}</div>
+      </div>
+      <div className="pc-stats">
+        <span className="pc-hp" aria-label={`${p.hp} of ${MAX_HP} health`}>
+          {Array.from({ length: MAX_HP }).map((_, i) => (
+            <i key={i} className={i < p.hp ? 'on' : ''} />
+          ))}
+        </span>
+        <span
+          className={`pc-oc ${p.overchargeUsed || !p.alive ? 'spent' : ''}`}
+          title={p.overchargeUsed ? 'Overcharge used' : 'Overcharge ready'}
+        >
+          <IconBolt size={12} />
+        </span>
+      </div>
     </div>
   );
 }
 
-function PlayerChips() {
+function Scoreboard() {
   const m = useGame((s) => s.match)!;
+  const two = m.players.length === 2;
   return (
-    <div className="chips">
-      {m.players.map((p) => {
-        const locked = m.phase === 'planning' && m.lockedIds.includes(p.id);
-        return (
-          <div
-            key={p.id}
-            className={`chip ${p.alive ? '' : 'dead'} ${p.id === m.youId ? 'you' : ''}`}
-            style={{ '--c': p.color } as React.CSSProperties}
-          >
-            <Flag code={p.country} size={16} round />
-            <span className="chip-name" title={countryName(p.country)}>
-              {p.id === m.youId ? 'You' : p.name}
-            </span>
-            <span className="chip-hp">
-              {Array.from({ length: MAX_HP }).map((_, i) => (
-                <i key={i} className={i < p.hp ? 'on' : ''} />
-              ))}
-            </span>
-            {!p.overchargeUsed && p.alive && <span className="chip-oc" title="Overcharge ready">⚡</span>}
-            {locked && <span className="chip-lock">✓</span>}
-            {!p.connected && <span className="chip-dc" title="Reconnecting… (autopilot)">⚠</span>}
-          </div>
-        );
-      })}
+    <div className={`scoreboard ${two ? 'duo' : 'quad'}`}>
+      {m.players.map((p, i) => (
+        <PlayerCard
+          key={p.id}
+          p={p}
+          isYou={p.id === m.youId}
+          locked={m.phase === 'planning' && m.lockedIds.includes(p.id)}
+          mirrored={two && i === 1}
+        />
+      ))}
     </div>
   );
 }
 
-function Controls() {
+function Dock() {
   const m = useGame((s) => s.match)!;
   const me = m.players.find((p) => p.id === m.youId);
   const canPlan = m.phase === 'planning' && !m.locked && !!me?.alive;
-  const valid = canPlan ? controller.validMoves() : [];
   const waitingOn = m.players.filter((p) => p.alive && !m.lockedIds.includes(p.id)).length;
-
-  let status = '';
-  if (m.phase === 'intro') status = 'Get ready…';
-  else if (!me?.alive) status = m.phase === 'ended' ? 'Match over' : 'Knocked out — spectating';
-  else if (m.phase === 'planning') status = m.locked ? `Locked in · waiting for ${waitingOn}` : 'Move + aim, then lock in';
-  else if (m.phase === 'resolving') status = 'Resolving…';
-  else status = 'Match over';
-
   const ocReady = !!me && !me.overchargeUsed;
-  const lowHp = !!me && me.hp < MAX_HP;
+  const firstTurn = m.turn <= 1;
+
+  let title = '';
+  let detail = '';
+  if (m.phase === 'intro') title = 'Get ready';
+  else if (!me?.alive) {
+    title = 'You were knocked out';
+    detail = 'Watching the rest of the match';
+  } else if (m.phase === 'resolving') title = 'Firing…';
+  else if (m.locked) {
+    title = 'Locked in';
+    detail = waitingOn > 0 ? `Waiting for ${waitingOn} more player${waitingOn > 1 ? 's' : ''}` : 'Resolving';
+  } else {
+    const move = m.plan.move ? `Move ${MOVE_WORDS[m.plan.move]}` : 'Stay put';
+    const aim = m.plan.aim ? `aim ${AIM_WORDS[m.plan.aim]}` : 'no aim';
+    title = `${move} · ${aim}`;
+    detail = m.plan.overcharge
+      ? 'Overcharge armed: cuts through trails, one hit is a K.O.'
+      : firstTurn
+        ? 'Tap a highlighted tile to move. Tap anywhere else to aim.'
+        : '';
+  }
+
+  if (m.phase === 'ended') return <footer className="dock dock-ended" />;
 
   return (
-    <footer className="controls">
-      <div className="status">{status}</div>
-      <div className={`pads ${m.phase === 'ended' ? 'hidden' : ''}`}>
-        <div className="pad">
-          <div className="pad-label">MOVE</div>
-          <div className="grid3">
-            {MOVE_GRID.map((d, i) =>
-              d === null ? (
-                <span key={i} />
-              ) : d === 'stay' ? (
-                <button
-                  key={i}
-                  className={`pbtn ${m.plan.move === null ? 'on' : ''}`}
-                  disabled={!canPlan}
-                  onClick={() => controller.setMove(null)}
-                  title="Stay"
-                >
-                  •
-                </button>
-              ) : (
-                <button
-                  key={i}
-                  className={`pbtn ${m.plan.move === d ? 'on' : ''}`}
-                  disabled={!canPlan || !valid.includes(d)}
-                  onClick={() => controller.setMove(m.plan.move === d ? null : d)}
-                >
-                  {MOVE_ARROWS[d]}
-                </button>
-              ),
-            )}
-          </div>
-        </div>
-
-        <div className="pad">
-          <div className="pad-label">AIM</div>
-          <div className="grid3">
-            {AIM_GRID.map((d, i) =>
-              d === null ? (
-                <span key={i} className="aim-core" style={{ '--c': me?.color ?? '#fff' } as React.CSSProperties} />
-              ) : (
-                <button
-                  key={i}
-                  className={`pbtn ${m.plan.aim === d ? 'on' : ''}`}
-                  disabled={!canPlan}
-                  onClick={() => controller.setAim(d)}
-                >
-                  {AIM_ARROWS[d]}
-                </button>
-              ),
-            )}
-          </div>
-        </div>
-
-        <div className="pad actions">
-          <button
-            className={`btn overcharge ${m.plan.overcharge ? 'on' : ''} ${ocReady && lowHp ? 'pulse' : ''}`}
-            disabled={!canPlan || !ocReady}
-            onClick={() => controller.toggleOvercharge()}
-            title="Once per match: slices through laser trails, instant KO"
-          >
-            ⚡ {ocReady ? (m.plan.overcharge ? 'OVERCHARGED' : 'Overcharge') : 'Used'}
-          </button>
-          <button className="btn primary lock" disabled={!canPlan} onClick={() => controller.lockIn()}>
-            {m.locked ? 'LOCKED ✓' : 'LOCK IN'}
-          </button>
-        </div>
+    <footer className="dock">
+      <div className="dock-status" aria-live="polite">
+        <div className="dock-title">{title}</div>
+        {detail && <div className="dock-detail">{detail}</div>}
+      </div>
+      <div className="dock-actions">
+        <button
+          className={`btn btn-oc ${m.plan.overcharge ? 'on' : ''}`}
+          disabled={!canPlan || !ocReady}
+          aria-pressed={m.plan.overcharge}
+          onClick={() => controller.toggleOvercharge()}
+          title="Once per match: slices through laser trails, any hit is an instant K.O."
+        >
+          <IconBolt size={18} />
+          <span>{ocReady ? (m.plan.overcharge ? 'Armed' : 'Overcharge') : 'Used'}</span>
+        </button>
+        <button className={`btn btn-primary btn-lock ${m.locked ? 'is-locked' : ''}`} disabled={!canPlan} onClick={() => controller.lockIn()}>
+          {m.locked ? (
+            <>
+              <IconCheck size={20} strokeWidth={3} /> Locked
+            </>
+          ) : (
+            'Lock in'
+          )}
+        </button>
       </div>
     </footer>
   );
 }
 
+function LeaveButton() {
+  const m = useGame((s) => s.match)!;
+  const [confirming, setConfirming] = useState(false);
+  useEffect(() => {
+    if (!confirming) return;
+    const t = setTimeout(() => setConfirming(false), 3000);
+    return () => clearTimeout(t);
+  }, [confirming]);
+  const ended = m.phase === 'ended';
+  return (
+    <button
+      className={`icon-btn ${confirming ? 'confirm' : ''}`}
+      onClick={() => {
+        if (ended || confirming) controller.leaveMatch();
+        else setConfirming(true);
+      }}
+      aria-label={confirming ? 'Tap again to forfeit and leave' : 'Leave match'}
+    >
+      {confirming ? <span className="confirm-text">Forfeit?</span> : <IconClose size={18} />}
+    </button>
+  );
+}
+
 export function Game() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+  const secRef = useRef<HTMLSpanElement>(null);
   const m = useGame((s) => s.match)!;
   const clean = useGame((s) => s.cleanMode);
   const ping = useGame((s) => s.ping);
   const muted = useGame((s) => s.muted);
+  useCountdown(barRef, secRef);
 
   useEffect(() => {
     const r = new Renderer(canvasRef.current!, controller);
@@ -208,33 +244,38 @@ export function Game() {
 
   return (
     <div className={`game ${clean ? 'clean' : ''} ${m.suddenDeath ? 'sudden' : ''}`}>
-      <header className="hud-top">
-        <PlayerChips />
-        <div className="hud-meta">
-          <span className="turn">
-            {m.turn > 0 ? `Turn ${m.turn}/${MAX_TURNS}` : 'Get ready'}
-            {m.suddenDeath && <b className="sd"> SUDDEN DEATH</b>}
-          </span>
-          {ping != null && <span className={`ping ${ping > 250 ? 'slow' : ''}`}>{ping}ms</span>}
-          <button className="icon-btn" onClick={() => controller.toggleMute()} title="Sound">
-            {muted ? '🔇' : '🔊'}
-          </button>
-          <button
-            className="icon-btn"
-            onClick={() => {
-              if (m.phase === 'ended' || confirm('Leave this match? It counts as a forfeit.')) controller.leaveMatch();
-            }}
-            title="Leave"
-          >
-            ✕
-          </button>
+      <header className="hud">
+        <div className="hud-bar">
+          <LeaveButton />
+          <div className="turn">
+            {m.turn > 0 ? (
+              <>
+                <span className="turn-label">Turn</span>
+                <span className="turn-n">{m.turn}</span>
+                <span className="turn-of">/ {MAX_TURNS}</span>
+              </>
+            ) : (
+              <span className="turn-label">Match starting</span>
+            )}
+            {m.suddenDeath && <span className="sd">Sudden death</span>}
+            <span className="turn-sec" ref={secRef} />
+          </div>
+          <div className="hud-right">
+            {ping != null && !IS_OFFLINE && <span className={`ping ${ping > 250 ? 'slow' : ''}`}>{ping} ms</span>}
+            <button className="icon-btn" onClick={() => controller.toggleMute()} aria-label={muted ? 'Unmute' : 'Mute'}>
+              {muted ? <IconMute size={18} /> : <IconSound size={18} />}
+            </button>
+          </div>
+        </div>
+        <Scoreboard />
+        <div className="timer" aria-hidden>
+          <div className="timer-fill" ref={barRef} />
         </div>
       </header>
-      <TimerBar />
       <div className="stage" onClick={exitClean}>
         <canvas ref={canvasRef} />
       </div>
-      <Controls />
+      <Dock />
       {m.showResults && m.summary && !clean && <Results />}
       {clean && <div className="clean-hint">Recording mode · tap to exit</div>}
     </div>

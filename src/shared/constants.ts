@@ -45,4 +45,4 @@ export const QUICK_BOT_FALLBACK_MS = 20000;
 /** Disconnected players are piloted by a bot; after this long they forfeit. */
 export const RECONNECT_WINDOW_MS = 45000;
 
-export const PLAYER_COLORS = ['#00E5FF', '#FF2BD6', '#FFE600', '#39FF14'] as const;
+export const PLAYER_COLORS = ['#3A7BFF', '#FF5247', '#14A874', '#9D6BFF'] as const;

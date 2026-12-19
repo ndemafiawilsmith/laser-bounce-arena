@@ -1,6 +1,18 @@
 import { Arena, MatchSummary, TurnResolution } from '../../shared/types';
-import { countryName } from '../../shared/countries';
-import { drawAimPreview, drawArena, drawBackdrop, drawBeam, drawFlagRect, drawToken, hexA, Layout, PALETTE } from '../render/draw';
+import { countryName, headlineName } from '../../shared/countries';
+import {
+  DISPLAY_FONT,
+  drawArena,
+  drawBeam,
+  drawFlagRect,
+  drawToken,
+  hexA,
+  Layout,
+  PALETTE,
+  roundRect,
+  textOn,
+  UI_FONT,
+} from '../render/draw';
 import { preloadFlags } from '../render/flags';
 import { buildHeadline, HeadlinePart } from './headline';
 
@@ -14,14 +26,44 @@ export interface CardInput {
   url: string;
 }
 
-const FONT = '"Arial Black", "Helvetica Neue", Impact, system-ui, sans-serif';
+const W = 1080;
+const MARGIN = 72;
+
+/** The app's logo mark: a beam entering from the left and banking off a mirror. */
+export function drawLogoMark(ctx: CanvasRenderingContext2D, x: number, y: number, s: number) {
+  const k = s / 32;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(k, k);
+  ctx.fillStyle = PALETTE.brand;
+  roundRect(ctx, 0, 0, 32, 32, 8);
+  ctx.fill();
+  ctx.strokeStyle = PALETTE.ink;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 3.2;
+  ctx.beginPath();
+  ctx.moveTo(7, 20);
+  ctx.lineTo(21.5, 20);
+  ctx.lineTo(21.5, 7);
+  ctx.stroke();
+  ctx.lineWidth = 3.6;
+  ctx.beginPath();
+  ctx.moveTo(18, 25.5);
+  ctx.lineTo(27, 16.5);
+  ctx.stroke();
+  ctx.fillStyle = PALETTE.ink;
+  ctx.beginPath();
+  ctx.arc(7, 20, 2.8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
 
 /** Word-wrap coloured headline parts, returning lines of coloured runs. */
 function wrapParts(ctx: CanvasRenderingContext2D, parts: HeadlinePart[], maxW: number) {
   const words: { text: string; color: string | null }[] = [];
   for (const p of parts) {
-    const chunks = p.text.split(/(\s+)/).filter(Boolean);
-    for (const c of chunks) words.push({ text: c, color: p.color });
+    for (const c of p.text.split(/(\s+)/).filter(Boolean)) words.push({ text: c, color: p.color });
   }
   const lines: { text: string; color: string | null }[][] = [[]];
   let w = 0;
@@ -29,6 +71,8 @@ function wrapParts(ctx: CanvasRenderingContext2D, parts: HeadlinePart[], maxW: n
     const ww = ctx.measureText(word.text).width;
     const isSpace = /^\s+$/.test(word.text);
     if (!isSpace && w + ww > maxW && lines[lines.length - 1].length) {
+      const prev = lines[lines.length - 1];
+      if (/^\s+$/.test(prev[prev.length - 1]?.text ?? '')) prev.pop();
       lines.push([]);
       w = 0;
     }
@@ -39,182 +83,178 @@ function wrapParts(ctx: CanvasRenderingContext2D, parts: HeadlinePart[], maxW: n
   return lines;
 }
 
-function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
+function fitText(ctx: CanvasRenderingContext2D, text: string, font: (px: number) => string, start: number, maxW: number) {
+  let px = start;
+  ctx.font = font(px);
+  while (ctx.measureText(text).width > maxW && px > 12) {
+    px -= 2;
+    ctx.font = font(px);
+  }
+  return px;
 }
 
 /**
- * Render a crisp 1080px-wide shareable victory card: headline, flags, and a still of the
- * winning shot traced across the arena.
+ * Render a crisp 1080px-wide shareable victory card: headline, scoreboard, and a still
+ * of the winning shot traced across the board.
  */
 export async function renderVictoryCard(input: CardInput): Promise<HTMLCanvasElement> {
   const { summary, history, arena, format } = input;
   await preloadFlags(summary.players.map((p) => p.country));
-  const W = 1080;
-  const H = format === 'story' ? 1920 : 1350;
+  try {
+    await Promise.all([
+      document.fonts.load(`800 80px ${DISPLAY_FONT}`),
+      document.fonts.load(`italic 800 80px ${DISPLAY_FONT}`),
+      document.fonts.load(`700 24px ${UI_FONT}`),
+      document.fonts.load(`600 24px ${UI_FONT}`),
+    ]);
+  } catch {
+    /* fall back to system fonts */
+  }
+  const story = format === 'story';
+  const H = story ? 1920 : 1350;
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
   const ctx = canvas.getContext('2d')!;
   const hl = buildHeadline(summary, history);
-  const accent = hl.winner?.color ?? '#FFFFFF';
-  const story = format === 'story';
+  const accent = hl.winner?.color ?? PALETTE.brand;
 
   // ---- background
-  drawBackdrop(ctx, W, H);
-  ctx.save();
-  ctx.strokeStyle = 'rgba(80, 150, 220, 0.06)';
-  ctx.lineWidth = 2;
-  for (let x = -H; x < W; x += 54) {
-    ctx.beginPath();
-    ctx.moveTo(x, H);
-    ctx.lineTo(x + H, 0);
-    ctx.stroke();
-  }
-  ctx.restore();
-  const topGlow = ctx.createLinearGradient(0, 0, 0, 260);
-  topGlow.addColorStop(0, hexA(accent, 0.35));
-  topGlow.addColorStop(1, hexA(accent, 0));
-  ctx.fillStyle = topGlow;
-  ctx.fillRect(0, 0, W, 260);
+  ctx.fillStyle = PALETTE.table;
+  ctx.fillRect(0, 0, W, H);
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, hexA(accent, 0.14));
+  g.addColorStop(0.4, hexA(accent, 0));
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
   ctx.fillStyle = accent;
-  ctx.fillRect(0, 0, W, 10);
+  ctx.fillRect(0, 0, W, 12);
 
-  let y = story ? 120 : 70;
+  let y = story ? 110 : 58;
 
-  // ---- wordmark
-  ctx.textAlign = 'center';
+  // ---- header
+  drawLogoMark(ctx, MARGIN, y, 48);
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = PALETTE.text;
+  ctx.font = `800 34px ${DISPLAY_FONT}`;
+  ctx.fillText('LASER BOUNCE ARENA', MARGIN + 64, y + 26);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = PALETTE.muted;
+  ctx.font = `700 22px ${UI_FONT}`;
+  ctx.fillText(summary.ranked ? 'RANKED MATCH' : 'MATCH RESULT', W - MARGIN, y + 26);
+  y += story ? 128 : 92;
+
+  // ---- headline (uppercase, editorial, left aligned)
+  const parts = hl.parts.map((p) => ({ ...p, text: p.text.toUpperCase() }));
+  const maxW = W - MARGIN * 2;
+  // Prefer two big lines; only fall back to a third (or fourth on stories) when the
+  // headline is long, because every extra line is board height taken from the shot.
+  const layout = (maxLines: number, from: number, to: number) => {
+    for (let px = from; px >= to; px -= 4) {
+      ctx.font = `800 ${px}px ${DISPLAY_FONT}`;
+      const l = wrapParts(ctx, parts, maxW);
+      if (l.length <= maxLines) return { px, l };
+    }
+    return null;
+  };
+  const best = (story ? layout(3, 116, 92) : layout(2, 96, 80)) ?? layout(story ? 4 : 3, story ? 104 : 88, 56)!;
+  const hSize = best.px;
+  const lines = best.l;
+  ctx.font = `800 ${hSize}px ${DISPLAY_FONT}`;
+  ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
-  ctx.font = `900 30px ${FONT}`;
-  ctx.fillStyle = PALETTE.wall;
-  ctx.shadowColor = PALETTE.wall;
-  ctx.shadowBlur = 18;
-  ctx.fillText('L A S E R   B O U N C E   A R E N A', W / 2, y);
-  ctx.shadowBlur = 0;
-  y += story ? 90 : 60;
-
-  // ---- headline
-  const hSize = hl.text.length > 60 ? 62 : hl.text.length > 44 ? 72 : 84;
-  ctx.font = `900 ${hSize}px ${FONT}`;
-  const lines = wrapParts(ctx, hl.parts, W - 120);
   for (const line of lines) {
-    const lw = line.reduce((s, r) => s + ctx.measureText(r.text).width, 0);
-    let x = (W - lw) / 2;
-    y += hSize * 1.08;
-    ctx.textAlign = 'left';
+    y += hSize * 0.94;
+    let x = MARGIN;
     for (const run of line) {
-      ctx.lineJoin = 'round';
-      ctx.strokeStyle = '#000';
-      ctx.lineWidth = hSize * 0.12;
-      ctx.strokeText(run.text, x, y);
-      if (run.color) {
-        ctx.shadowColor = run.color;
-        ctx.shadowBlur = 22;
-      }
-      ctx.fillStyle = run.color ?? '#FFFFFF';
+      ctx.fillStyle = run.color ?? PALETTE.text;
       ctx.fillText(run.text, x, y);
-      ctx.shadowBlur = 0;
       x += ctx.measureText(run.text).width;
     }
   }
-  y += story ? 70 : 40;
+  y += story ? 80 : 36;
 
-  // ---- flags row
-  const flagW = story ? 300 : 250;
-  const flagH = flagW * 0.75;
-  const losers = hl.losers;
-  const smallW = losers.length > 1 ? flagW * 0.6 : flagW * 0.8;
-  const smallH = smallW * 0.75;
-  const rowH = Math.max(flagH, losers.length > 1 ? smallH * 2 + 20 : smallH);
-  const rowMid = y + rowH / 2;
-  if (hl.winner) {
-    const fx = W / 2 - 60 - flagW;
-    ctx.save();
-    ctx.shadowColor = accent;
-    ctx.shadowBlur = 40;
-    ctx.fillStyle = accent;
-    ctx.fillRect(fx - 8, rowMid - flagH / 2 - 8, flagW + 16, flagH + 16);
-    ctx.restore();
-    drawFlagRect(ctx, hl.winner.country, fx, rowMid - flagH / 2, flagW, flagH);
-    // winner ribbon
-    ctx.fillStyle = accent;
-    roundRect(ctx, fx + flagW / 2 - 90, rowMid - flagH / 2 - 30, 180, 44, 22);
-    ctx.fill();
-    ctx.fillStyle = '#05060a';
-    ctx.font = `900 24px ${FONT}`;
-    ctx.textAlign = 'center';
-    ctx.fillText('WINNER', fx + flagW / 2, rowMid - flagH / 2);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = `800 30px ${FONT}`;
-    ctx.fillText(hl.winner.name.toUpperCase(), fx + flagW / 2, rowMid + flagH / 2 + 48);
-  }
-  ctx.save();
-  ctx.font = `900 64px ${FONT}`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = PALETTE.danger;
-  ctx.shadowColor = PALETTE.danger;
-  ctx.shadowBlur = 30;
-  ctx.fillText(hl.winner ? 'KO' : 'VS', W / 2, rowMid);
-  ctx.restore();
-
-  const lx = W / 2 + 60;
-  losers.forEach((l, i) => {
-    const multi = losers.length > 1;
-    const col = multi ? i % 2 : 0;
-    const row = multi ? Math.floor(i / 2) : 0;
-    const rows = multi ? Math.ceil(losers.length / 2) : 1;
-    const w = multi ? smallW * (losers.length > 2 ? 0.85 : 1) : smallW;
-    const h = w * 0.75;
-    const x = lx + col * (w + 16);
-    const yy = rowMid - (rows * h + (rows - 1) * 20) / 2 + row * (h + 20);
-    ctx.save();
-    ctx.globalAlpha = 0.6;
-    ctx.fillStyle = l.color;
-    ctx.fillRect(x - 5, yy - 5, w + 10, h + 10);
-    drawFlagRect(ctx, l.country, x, yy, w, h);
-    ctx.restore();
-    // red slash
-    ctx.save();
-    ctx.strokeStyle = PALETTE.danger;
-    ctx.lineWidth = 12;
-    ctx.lineCap = 'round';
-    ctx.shadowColor = PALETTE.danger;
-    ctx.shadowBlur = 16;
-    ctx.beginPath();
-    ctx.moveTo(x + 10, yy + h - 10);
-    ctx.lineTo(x + w - 10, yy + 10);
-    ctx.stroke();
-    ctx.restore();
-    if (!multi) {
-      ctx.fillStyle = hexA('#FFFFFF', 0.75);
-      ctx.font = `800 26px ${FONT}`;
-      ctx.textAlign = 'center';
-      ctx.fillText(`${l.name.toUpperCase()}`, x + w / 2, yy + h + 44);
+  // ---- result table: one row per player, winner first
+  const ordered = hl.winner ? [hl.winner, ...hl.losers] : summary.players;
+  const koBy = new Map<string, string>();
+  for (const r of history) for (const h of r.hits) if (h.ko && !koBy.has(h.targetId)) koBy.set(h.targetId, h.shooterId);
+  const rowH = ordered.length > 2 ? (story ? 82 : 62) : story ? 96 : 76;
+  const padY = story ? 22 : 16;
+  const tableH = ordered.length * rowH + padY * 2;
+  ctx.fillStyle = '#1B1E24';
+  roundRect(ctx, MARGIN, y, maxW, tableH, 24);
+  ctx.fill();
+  ordered.forEach((p, i) => {
+    const ry = y + padY + i * rowH;
+    const cy = ry + rowH / 2;
+    const isWinner = p.id === summary.winnerId;
+    const out = !!hl.winner && !isWinner;
+    if (i > 0) {
+      ctx.fillStyle = 'rgba(255,255,255,0.06)';
+      ctx.fillRect(MARGIN + 28, ry, maxW - 56, 2);
     }
-  });
-  // Bot names already carry "(CPU)", so the card stays honest without an extra badge.
-  y += rowH + (story ? 120 : 80);
+    // team colour tab
+    ctx.fillStyle = p.color;
+    roundRect(ctx, MARGIN, cy - rowH * 0.28, 6, rowH * 0.56, 3);
+    ctx.fill();
+    const fh = rowH * 0.62;
+    const fw = fh * (4 / 3);
+    ctx.save();
+    if (out) {
+      ctx.globalAlpha = 0.6;
+      if ('filter' in ctx) ctx.filter = 'grayscale(1)';
+    }
+    drawFlagRect(ctx, p.country, MARGIN + 28, cy - fh / 2, fw, fh, fh * 0.1);
+    ctx.restore();
 
-  // ---- arena still of the winning shot
-  const footerH = story ? 260 : 190;
-  const chipsH = 70;
-  const avail = H - y - footerH - chipsH - 30;
-  const size = Math.min(W - 140, avail);
+    // status on the right
+    let status = '';
+    if (!hl.winner) status = 'DRAW';
+    else if (isWinner) status = 'WINNER';
+    else {
+      const by = koBy.get(p.id);
+      status = by == null ? 'OUT' : by === p.id ? 'SELF K.O.' : 'K.O.';
+    }
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'center';
+    ctx.font = `800 ${Math.round(rowH * 0.3)}px ${DISPLAY_FONT}`;
+    const sw = ctx.measureText(status).width + rowH * 0.42;
+    const sh = rowH * 0.46;
+    const sx = MARGIN + maxW - 28 - sw;
+    const pill = isWinner ? PALETTE.brand : status === 'SELF K.O.' || status === 'K.O.' ? '#3A2326' : '#2A2F37';
+    ctx.fillStyle = pill;
+    roundRect(ctx, sx, cy - sh / 2, sw, sh, 8);
+    ctx.fill();
+    ctx.fillStyle = isWinner ? PALETTE.ink : status.includes('K.O.') ? '#FF8E86' : PALETTE.muted;
+    ctx.fillText(status, sx + sw / 2, cy + 1);
+
+    // country + player name
+    const tx = MARGIN + 28 + fw + 22;
+    const tw = sx - tx - 20;
+    const cn = countryName(p.country).toUpperCase();
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = out ? '#B9BEC6' : PALETTE.text;
+    const cpx = fitText(ctx, cn, (px) => `800 ${px}px ${DISPLAY_FONT}`, Math.round(rowH * 0.5), tw * 0.7);
+    const base = cy + cpx * 0.36;
+    ctx.fillText(cn, tx, base);
+    const cw = ctx.measureText(cn).width;
+    ctx.fillStyle = PALETTE.muted;
+    const name = p.name;
+    fitText(ctx, name, (px) => `600 ${px}px ${UI_FONT}`, Math.round(rowH * 0.27), Math.max(40, tw - cw - 16));
+    if (cw + 16 + 40 < tw) ctx.fillText(name, tx + cw + 16, base);
+  });
+  y += tableH + (story ? 70 : 34);
+
+  // ---- board still of the winning shot
+  const footerH = story ? 250 : 170;
+  const chipH = 50;
+  const avail = H - y - footerH - chipH - (story ? 64 : 34);
+  const cellGuess = avail / (arena.w + 0.6);
+  const size = Math.min(maxW - 40, cellGuess * arena.w);
   const cell = size / arena.w;
-  const L: Layout = { ox: (W - size) / 2, oy: y, cell };
-  ctx.save();
-  ctx.shadowColor = hexA(accent, 0.6);
-  ctx.shadowBlur = 60;
-  ctx.fillStyle = PALETTE.board;
-  ctx.fillRect(L.ox, L.oy, size, size);
-  ctx.restore();
+  const L: Layout = { ox: (W - size) / 2, oy: y + cell * 0.3, cell };
   drawArena(ctx, arena, L, 0);
 
   const res = summary.winningTurn != null ? history.find((r) => r.turn === summary.winningTurn) : undefined;
@@ -222,48 +262,53 @@ export async function renderVictoryCard(input: CardInput): Promise<HTMLCanvasEle
   if (res) {
     res.beams.forEach((b, i) => {
       if (i === summary.winningBeam) return;
-      drawBeam(ctx, L, b.points, b.endTick, { color: byId.get(b.shooterId)?.color ?? '#fff', overcharge: b.overcharge, alpha: 0.28, time: 0, head: false });
+      drawBeam(ctx, L, b.points, b.endTick, {
+        color: byId.get(b.shooterId)?.color ?? '#888',
+        overcharge: b.overcharge,
+        alpha: 0.3,
+        time: 0,
+        head: false,
+      });
     });
     const shot = hl.shot;
+    if (shot) {
+      const color = byId.get(shot.shooterId)?.color ?? accent;
+      drawBeam(ctx, L, shot.points, shot.endTick, { color, overcharge: shot.overcharge, alpha: 1, time: 0, head: false, widthScale: 1.25 });
+    }
     for (const mv of res.moves) {
       const p = byId.get(mv.id);
       if (!p) continue;
       const knocked = res.hits.some((h) => h.ko && h.targetId === mv.id) && mv.id !== summary.winnerId;
-      drawToken(ctx, L, mv.to.x + 0.5, mv.to.y + 0.5, {
-        color: p.color,
-        country: p.country,
-        hp: res.hp[p.id] ?? 0,
-        isYou: false,
-        locked: false,
-        connected: true,
-        overchargeReady: false,
-        alpha: knocked ? 0.8 : 1,
-      }, 0);
+      drawToken(
+        ctx,
+        L,
+        mv.to.x + 0.5,
+        mv.to.y + 0.5,
+        {
+          color: p.color,
+          country: p.country,
+          hp: res.hp[p.id] ?? 0,
+          isYou: false,
+          locked: false,
+          connected: true,
+          overchargeReady: false,
+          alpha: knocked ? 0.85 : 1,
+        },
+        0,
+      );
     }
-    if (shot) {
-      const color = byId.get(shot.shooterId)?.color ?? accent;
-      drawBeam(ctx, L, shot.points, shot.endTick, { color, overcharge: shot.overcharge, alpha: 1, time: 0, head: false, widthScale: 1.35 });
-      drawAimPreview(ctx, L, shot.points.map((p) => ({ ...p })), color, shot.overcharge, 0);
-      // impact starburst
+    if (shot && shot.end === 'hit') {
       const end = shot.points[shot.points.length - 1];
       const ex = L.ox + end.x * cell;
       const ey = L.oy + end.y * cell;
       ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      const g = ctx.createRadialGradient(ex, ey, 0, ex, ey, cell * 1.6);
-      g.addColorStop(0, 'rgba(255,255,255,0.95)');
-      g.addColorStop(0.25, hexA(PALETTE.danger, 0.8));
-      g.addColorStop(1, hexA(PALETTE.danger, 0));
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(ex, ey, cell * 1.6, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(255,255,255,0.9)';
-      ctx.lineWidth = 3;
-      for (let k = 0; k < 12; k++) {
-        const a = (k / 12) * Math.PI * 2;
-        const r0 = cell * 0.5;
-        const r1 = cell * (k % 2 ? 1.0 : 1.4);
+      ctx.strokeStyle = PALETTE.danger;
+      ctx.lineCap = 'round';
+      ctx.lineWidth = cell * 0.09;
+      for (let k = 0; k < 8; k++) {
+        const a = (k / 8) * Math.PI * 2 + Math.PI / 8;
+        const r0 = cell * 0.58;
+        const r1 = cell * (k % 2 ? 0.8 : 0.96);
         ctx.beginPath();
         ctx.moveTo(ex + Math.cos(a) * r0, ey + Math.sin(a) * r0);
         ctx.lineTo(ex + Math.cos(a) * r1, ey + Math.sin(a) * r1);
@@ -279,41 +324,48 @@ export async function renderVictoryCard(input: CardInput): Promise<HTMLCanvasEle
       }, 0);
     }
   }
-  y += size + 40;
+  y = L.oy + size + cell * 0.3 + (story ? 60 : 28);
 
   // ---- stat chips
-  ctx.font = `900 26px ${FONT}`;
+  ctx.font = `800 26px ${DISPLAY_FONT}`;
   const pad = 22;
   const widths = hl.chips.map((c) => ctx.measureText(c).width + pad * 2);
-  const total = widths.reduce((a, b) => a + b, 0) + (hl.chips.length - 1) * 14;
+  const total = widths.reduce((a, b) => a + b, 0) + (hl.chips.length - 1) * 12;
   let cx = (W - total) / 2;
   hl.chips.forEach((c, i) => {
-    const gold = c.includes('OVERCHARGE');
-    const hot = gold || c.includes('BANK') || c.includes('PHOTO') || c.includes('SELF');
-    ctx.fillStyle = gold ? '#FFD54A' : hot ? accent : 'rgba(255,255,255,0.08)';
-    roundRect(ctx, cx, y, widths[i], 54, 27);
+    const hot = c.includes('OVERCHARGE')
+      ? PALETTE.overcharge
+      : c.includes('SELF')
+        ? PALETTE.danger
+        : c.includes('BANK') || c.includes('PHOTO') || c.includes('DIRECT')
+          ? accent
+          : null;
+    ctx.fillStyle = hot ?? '#22262D';
+    roundRect(ctx, cx, y, widths[i], chipH, 12);
     ctx.fill();
-    ctx.fillStyle = hot ? '#05060a' : '#FFFFFF';
+    ctx.fillStyle = hot ? textOn(hot) : '#D7DADF';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(c, cx + widths[i] / 2, y + 28);
-    cx += widths[i] + 14;
+    ctx.fillText(c, cx + widths[i] / 2, y + chipH / 2 + 1);
+    cx += widths[i] + 12;
   });
-  ctx.textBaseline = 'alphabetic';
 
   // ---- footer CTA
-  const fy = H - footerH + (story ? 90 : 70);
+  const fyy = H - footerH + (story ? 96 : 66);
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = `900 40px ${FONT}`;
-  const rival = hl.winner ? countryName(hl.winner.country) : 'the world';
-  ctx.fillText(`Can you knock out ${rival}?`, W / 2, fy);
-  ctx.fillStyle = PALETTE.wall;
-  ctx.font = `800 32px ${FONT}`;
-  ctx.fillText(`Play free → ${input.url}`, W / 2, fy + 56);
-  ctx.fillStyle = hexA('#FFFFFF', 0.4);
-  ctx.font = `700 24px system-ui, sans-serif`;
-  ctx.fillText('#LaserBounceArena', W / 2, fy + 100);
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = PALETTE.text;
+  const rival = hl.winner ? headlineName(hl.winner.country) : 'the world';
+  const cta = `Can you beat ${rival}?`;
+  fitText(ctx, cta, (px) => `800 ${px}px ${DISPLAY_FONT}`, story ? 60 : 52, maxW);
+  ctx.fillText(cta, W / 2, fyy);
+  const url = `Play free at ${input.url}`;
+  fitText(ctx, url, (px) => `700 ${px}px ${UI_FONT}`, 28, maxW);
+  ctx.fillStyle = PALETTE.brand;
+  ctx.fillText(url, W / 2, fyy + 46);
+  ctx.fillStyle = hexA(PALETTE.text, 0.4);
+  ctx.font = `600 22px ${UI_FONT}`;
+  ctx.fillText('#LaserBounceArena', W / 2, fyy + 84);
 
   return canvas;
 }
