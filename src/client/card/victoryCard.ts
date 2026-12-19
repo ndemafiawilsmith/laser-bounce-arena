@@ -199,12 +199,7 @@ export async function renderVictoryCard(input: CardInput): Promise<HTMLCanvasEle
       ctx.fillText(`${l.name.toUpperCase()}`, x + w / 2, yy + h + 44);
     }
   });
-  if (hl.vsCpu) {
-    ctx.fillStyle = hexA('#FFFFFF', 0.45);
-    ctx.font = `700 20px system-ui, sans-serif`;
-    ctx.textAlign = 'left';
-    ctx.fillText('vs CPU', lx, rowMid + rowH / 2 + (losers.length > 1 ? 30 : 78));
-  }
+  // Bot names already carry "(CPU)", so the card stays honest without an extra badge.
   y += rowH + (story ? 120 : 80);
 
   // ---- arena still of the winning shot
