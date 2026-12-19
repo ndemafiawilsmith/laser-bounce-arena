@@ -1,9 +1,7 @@
 import { isWalkable } from '../../shared/arena';
 import { ANIM, MAX_HP } from '../../shared/constants';
-import { traceBeam } from '../../shared/physics';
+import { aimBetween, centre, normalizeAim, traceRay } from '../../shared/physics';
 import {
-  AIM_DIRS,
-  AimDir,
   Arena,
   BotDifficulty,
   LeaderboardEntry,
@@ -92,7 +90,7 @@ export class GameController {
   state: AppState;
   private socket: GameSocket;
   private listeners = new Set<() => void>();
-  private lastAim: AimDir | null = null;
+  private lastAim: number | null = null;
   private lastBotConfig: { bots: number; difficulty: BotDifficulty } = { bots: 1, difficulty: 'normal' };
   private pendingRoomJoin: string | null = null;
 
@@ -234,7 +232,7 @@ export class GameController {
     s.on('turn:resolve', (res) => {
       const m = this.state.match;
       if (!m) return;
-      if (m.plan.aim) this.lastAim = m.plan.aim;
+      if (m.plan.aim != null) this.lastAim = m.plan.aim;
       this.setMatch({
         phase: 'resolving',
         phaseStartedAt: performance.now(),
@@ -402,11 +400,31 @@ export class GameController {
     sfx.play('tick');
   }
 
-  setAim(aim: AimDir) {
+  private lastTickSfx = 0;
+  /** When the player last changed their aim (the renderer shows the aim ring while fresh). */
+  aimTouchedAt = -1e9;
+
+  setAim(aim: number) {
     if (!this.canPlan()) return;
-    if (this.state.match!.plan.aim === aim) return;
-    this.updatePlan({ aim });
-    sfx.play('tick');
+    const next = normalizeAim(aim);
+    this.aimTouchedAt = performance.now();
+    if (this.state.match!.plan.aim === next) return;
+    this.updatePlan({ aim: next });
+    // a soft tick while sweeping, not one per degree
+    const now = performance.now();
+    if (now - this.lastTickSfx > 70) {
+      this.lastTickSfx = now;
+      sfx.play('tick');
+    }
+  }
+
+  /** Fine-tune the aim by a number of degrees (positive = clockwise). */
+  rotateAim(delta: number) {
+    const m = this.state.match;
+    if (!m) return;
+    const me = this.me();
+    const base = m.plan.aim ?? defaultAim(m.arena, me ? applyPlanMove(me.pos, m.plan.move) : undefined);
+    this.setAim(base + delta);
   }
 
   toggleOvercharge() {
@@ -449,17 +467,14 @@ export class GameController {
     this.aimToward(cell.x + 0.5, cell.y + 0.5);
   }
 
-  /** Aim toward a point in cell space, snapping to the nearest of 8 directions. */
+  /** Aim at a point in board space (free aim, 0.5° steps). */
   aimToward(px: number, py: number) {
     const m = this.state.match;
     const me = this.me();
     if (!m || !me) return;
-    const from = applyPlanMove(me.pos, m.plan.move);
-    const ang = Math.atan2(py - (from.y + 0.5), px - (from.x + 0.5));
-    if (!Number.isFinite(ang) || (Math.abs(px - from.x - 0.5) < 0.3 && Math.abs(py - from.y - 0.5) < 0.3)) return;
-    const dirs: AimDir[] = ['E', 'SE', 'S', 'SW', 'W', 'NW', 'N', 'NE'];
-    const i = (Math.round(ang / (Math.PI / 4)) + 8) % 8;
-    this.setAim(dirs[i]);
+    const from = centre(applyPlanMove(me.pos, m.plan.move));
+    if (Math.hypot(px - from.x, py - from.y) < 0.25) return;
+    this.setAim(aimBetween(from, { x: px, y: py }));
   }
 
   leaveMatch() {
@@ -585,17 +600,17 @@ export function applyPlanMove(pos: Vec, move: MoveDir | null): Vec {
   return { x: pos.x + MOVE_VECS[move].x, y: pos.y + MOVE_VECS[move].y };
 }
 
-/** Default aim: prefer directions toward the arena centre whose ricochet path won't hit you. */
-function defaultAim(arena: Arena, pos?: Vec): AimDir {
-  if (!pos) return 'E';
-  const h = pos.x < arena.w / 2 ? 'E' : 'W';
-  const v = pos.y < arena.h / 2 ? 'S' : 'N';
-  const prefs = [`${v}${h}`, h, v, ...AIM_DIRS] as AimDir[];
-  for (const aim of prefs) {
-    const { stoppedAt } = traceBeam(arena, pos, aim, false, (c) => c.x === pos.x && c.y === pos.y && c.canHitShooter);
-    if (!stoppedAt) return aim;
+/** Default aim: toward the arena centre, turned until the ricochet path won't hit you. */
+function defaultAim(arena: Arena, pos?: Vec): number {
+  if (!pos) return 0;
+  const toCentre = aimBetween(centre(pos), { x: arena.w / 2, y: arena.h / 2 });
+  const me = { id: 'me', ...centre(pos) };
+  for (let k = 0; k < 72; k++) {
+    const aim = normalizeAim(toCentre + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * 5 + 2.5);
+    const path = traceRay(arena, pos, aim, false, { targets: [me], shooterId: 'me' });
+    if (path.end !== 'hit') return aim;
   }
-  return h;
+  return toCentre;
 }
 
 export const controller = new GameController();

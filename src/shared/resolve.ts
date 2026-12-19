@@ -1,8 +1,9 @@
 import { ANIM, MAX_HP, MAX_TURNS, SUDDEN_DEATH_TURN } from './constants';
 import { applyMove, isWalkable } from './arena';
-import { BeamCursor, createBeam, stepBeam } from './physics';
+import { BeamPath, normalizeAim, RayTarget, traceRay, truncatePath } from './physics';
 import {
   Arena,
+  BeamPoint,
   BeamResult,
   EndReason,
   HitResult,
@@ -27,7 +28,6 @@ export interface ResolveInput {
   plans: Record<string, Plan | undefined>;
 }
 
-const key = (x: number, y: number) => `${x},${y}`;
 const same = (a: Vec, b: Vec) => a.x === b.x && a.y === b.y;
 
 /**
@@ -90,120 +90,146 @@ export function resolveMoves(
   });
 }
 
-interface LiveBeam {
-  cursor: BeamCursor;
-  shooterId: string;
-  index: number;
-  end?: BeamResult['end'];
-  endTick?: number;
-  hitPlayerId?: string;
+/** Two beams within this many ticks of each other at a crossing meet head-on and both stop. */
+export const CLASH_TICKS = 0.5;
+
+interface Crossing {
+  a: number;
+  b: number;
+  tA: number;
+  tB: number;
+}
+
+/**
+ * Where two timed segments meet. Returns the times each beam is at the shared point.
+ * Collinear overlaps are handled too: opposite directions meet where their times agree
+ * (a head-on clash); otherwise the later beam runs into the earlier one's trail at the
+ * first overlapping point it reaches.
+ */
+function segmentCrossing(
+  a0: BeamPoint,
+  a1: BeamPoint,
+  b0: BeamPoint,
+  b1: BeamPoint,
+): { tA: number; tB: number } | null {
+  const rx = a1.x - a0.x;
+  const ry = a1.y - a0.y;
+  const sx = b1.x - b0.x;
+  const sy = b1.y - b0.y;
+  const den = rx * sy - ry * sx;
+  const qx = b0.x - a0.x;
+  const qy = b0.y - a0.y;
+  const lenA = Math.hypot(rx, ry);
+  const lenB = Math.hypot(sx, sy);
+  if (lenA < 1e-9 || lenB < 1e-9) return null;
+  if (Math.abs(den) > 1e-9 * lenA * lenB) {
+    const u = (qx * sy - qy * sx) / den;
+    const v = (qx * ry - qy * rx) / den;
+    if (u < -1e-9 || u > 1 + 1e-9 || v < -1e-9 || v > 1 + 1e-9) return null;
+    return { tA: a0.t + u * (a1.t - a0.t), tB: b0.t + v * (b1.t - b0.t) };
+  }
+  // parallel: collinear?
+  if (Math.abs(qx * ry - qy * rx) > 1e-6 * lenA) return null;
+  const ux = rx / lenA;
+  const uy = ry / lenA;
+  const sB0 = qx * ux + qy * uy;
+  const sB1 = (b1.x - a0.x) * ux + (b1.y - a0.y) * uy;
+  const lo = Math.max(0, Math.min(sB0, sB1));
+  const hi = Math.min(lenA, Math.max(sB0, sB1));
+  if (lo > hi + 1e-9) return null;
+  const tAat = (s: number) => a0.t + (s / lenA) * (a1.t - a0.t);
+  const tBat = (s: number) => b0.t + ((s - sB0) / (sB1 - sB0)) * (b1.t - b0.t);
+  const fLo = tAat(lo) - tBat(lo);
+  const fHi = tAat(hi) - tBat(hi);
+  if (fLo === 0 || fHi === 0 || Math.sign(fLo) !== Math.sign(fHi)) {
+    const s = Math.abs(fHi - fLo) < 1e-12 ? lo : lo + ((hi - lo) * fLo) / (fLo - fHi);
+    return { tA: tAat(s), tB: tBat(s) };
+  }
+  if (fLo > 0) return { tA: tAat(lo), tB: tBat(lo) }; // A is later: it enters B's trail at lo
+  const s = sB1 > sB0 ? lo : hi; // B is later: first overlap point B reaches
+  return { tA: tAat(s), tB: tBat(s) };
 }
 
 /**
  * Resolve a full turn: moves first, then every laser fires at tick 0 from the post-move
- * positions and advances in lock-step.
+ * positions.
  *
- * Beam interaction rules (per tick, all beams simultaneously):
- *  1. Entering a tile with a player → hit (beam stops). Shooters are immune to their own
- *     beam until it has left their tile.
- *  2. Entering a tile an *opponent's* beam already passed through on an earlier tick →
- *     blocked by that laser trail. (Origin tiles don't count as trail.)
- *  3. Two different players' beams entering the same tile on the same tick → clash, both stop.
- *  Overcharge beams ignore rules 2 and 3: they slice straight through laser trails and
- *  opposing beams, and any hit is an instant knockout.
+ * Each beam is traced on its own first (walls, mirrors, pillars, players). Then the
+ * crossings between different players' beams are replayed in time order:
+ *  1. Two beams reaching the same point within CLASH_TICKS of each other → clash, both stop.
+ *  2. A beam reaching a point an opponent's beam already passed through → blocked by that
+ *     laser trail.
+ *  Overcharge beams ignore both: they slice straight through trails and opposing beams,
+ *  and any hit is an instant knockout. A beam that is stopped never reaches its target.
  */
 export function resolveTurn(input: ResolveInput): TurnResolution {
   const { arena, turn, players, plans } = input;
   const suddenDeath = turn >= SUDDEN_DEATH_TURN;
   const moves = resolveMoves(arena, players, plans);
+  const targets: RayTarget[] = moves.map((m) => ({ id: m.id, x: m.to.x + 0.5, y: m.to.y + 0.5 }));
   const posById = new Map(moves.map((m) => [m.id, m.to]));
-  const occupant = new Map<string, string>();
-  for (const m of moves) occupant.set(key(m.to.x, m.to.y), m.id);
 
-  const beams: LiveBeam[] = [];
+  const beams: { path: BeamPath; shooterId: string }[] = [];
   for (const p of players) {
     if (!p.alive) continue;
     const plan = plans[p.id];
-    if (!plan?.aim) continue;
+    if (plan?.aim == null || !Number.isFinite(plan.aim)) continue;
     const overcharge = !!plan.overcharge && !p.overchargeUsed;
     beams.push({
-      cursor: createBeam(posById.get(p.id)!, plan.aim, overcharge),
+      path: traceRay(arena, posById.get(p.id)!, normalizeAim(plan.aim), overcharge, { targets, shooterId: p.id }),
       shooterId: p.id,
-      index: beams.length,
     });
   }
 
-  // trail: tile -> list of {owner, tick}
-  const trail = new Map<string, { owner: string; tick: number }[]>();
-  const hitsRaw: Omit<HitResult, 'damage' | 'ko'>[] = [];
-
-  for (let t = 0; t < 500 && beams.some((b) => !b.cursor.done); t++) {
-    const entered: { b: LiveBeam; x: number; y: number }[] = [];
-    for (const b of beams) {
-      if (b.cursor.done) continue;
-      const c = stepBeam(arena, b.cursor, t);
-      if (c) entered.push({ b, x: c.x, y: c.y });
-    }
-    const tick = t + 1;
-    const survivors: { b: LiveBeam; x: number; y: number }[] = [];
-
-    for (const e of entered) {
-      const { b } = e;
-      const target = occupant.get(key(e.x, e.y));
-      if (target && (target !== b.shooterId || b.cursor.canHitShooter)) {
-        b.cursor.done = true;
-        b.end = 'hit';
-        b.endTick = tick;
-        b.hitPlayerId = target;
-        hitsRaw.push({ shooterId: b.shooterId, targetId: target, tick, overcharge: b.cursor.overcharge, beamIndex: b.index });
-        continue;
-      }
-      if (!b.cursor.overcharge) {
-        const marks = trail.get(key(e.x, e.y));
-        if (marks?.some((m) => m.owner !== b.shooterId && m.tick < tick)) {
-          b.cursor.done = true;
-          b.end = 'blocked';
-          b.endTick = tick;
-          continue;
+  const crossings: Crossing[] = [];
+  for (let a = 0; a < beams.length; a++) {
+    for (let b = a + 1; b < beams.length; b++) {
+      if (beams[a].shooterId === beams[b].shooterId) continue;
+      const pa = beams[a].path.points;
+      const pb = beams[b].path.points;
+      for (let i = 0; i < pa.length - 1; i++) {
+        for (let j = 0; j < pb.length - 1; j++) {
+          const c = segmentCrossing(pa[i], pa[i + 1], pb[j], pb[j + 1]);
+          if (c) crossings.push({ a, b, ...c });
         }
-      }
-      survivors.push(e);
-    }
-
-    // same-tick clashes
-    const byTile = new Map<string, { b: LiveBeam; x: number; y: number }[]>();
-    for (const s of survivors) {
-      const k = key(s.x, s.y);
-      if (!byTile.has(k)) byTile.set(k, []);
-      byTile.get(k)!.push(s);
-    }
-    for (const [k, group] of byTile) {
-      const owners = new Set(group.map((g) => g.b.shooterId));
-      for (const g of group) {
-        if (owners.size > 1 && !g.b.cursor.overcharge) {
-          g.b.cursor.done = true;
-          g.b.end = 'clash';
-          g.b.endTick = tick;
-        }
-        if (!trail.has(k)) trail.set(k, []);
-        trail.get(k)!.push({ owner: g.b.shooterId, tick });
       }
     }
   }
+  crossings.sort((x, y) => Math.max(x.tA, x.tB) - Math.max(y.tA, y.tB) || Math.min(x.tA, x.tB) - Math.min(y.tA, y.tB));
 
-  const beamResults: BeamResult[] = beams.map((b) => {
-    const c = b.cursor;
-    const end = b.end ?? c.end ?? 'fizzle';
-    const endTick = b.endTick ?? c.endTick;
-    return {
-      shooterId: b.shooterId,
-      overcharge: c.overcharge,
-      points: c.points,
-      end,
-      endTick,
-      bounces: c.points.filter((p) => p.bounce).length,
-      hitPlayerId: b.hitPlayerId,
-    };
+  for (const c of crossings) {
+    const A = beams[c.a].path;
+    const B = beams[c.b].path;
+    if (Math.abs(c.tA - c.tB) <= CLASH_TICKS) {
+      if (c.tA > A.endT + 1e-9 || c.tB > B.endT + 1e-9) continue;
+      if (c.tA >= A.endT - 1e-9 && A.end === 'hit') continue; // already landed
+      if (c.tB >= B.endT - 1e-9 && B.end === 'hit') continue;
+      if (!A.overcharge) truncatePath(A, c.tA, 'clash');
+      if (!B.overcharge) truncatePath(B, c.tB, 'clash');
+      continue;
+    }
+    const [early, late, tE, tL] = c.tA < c.tB ? [A, B, c.tA, c.tB] : [B, A, c.tB, c.tA];
+    if (tE > early.endT + 1e-9) continue; // never got there
+    if (tL >= late.endT - 1e-9) continue; // already stopped before (or exactly at) this point
+    if (late.overcharge) continue;
+    truncatePath(late, tL, 'blocked');
+  }
+
+  const beamResults: BeamResult[] = beams.map((b) => ({
+    shooterId: b.shooterId,
+    overcharge: b.path.overcharge,
+    points: b.path.points,
+    end: b.path.end,
+    endTick: b.path.endT,
+    bounces: b.path.bounces,
+    hitPlayerId: b.path.end === 'hit' ? b.path.hitId : undefined,
+  }));
+
+  const hitsRaw: Omit<HitResult, 'damage' | 'ko'>[] = [];
+  beamResults.forEach((b, i) => {
+    if (b.end === 'hit' && b.hitPlayerId) {
+      hitsRaw.push({ shooterId: b.shooterId, targetId: b.hitPlayerId, tick: b.endTick, overcharge: b.overcharge, beamIndex: i });
+    }
   });
 
   // Damage is applied in the order hits land.

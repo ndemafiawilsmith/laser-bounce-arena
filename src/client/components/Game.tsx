@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { MAX_HP, MAX_TURNS } from '../../shared/constants';
 import { countryName } from '../../shared/countries';
-import { AIM_DIRS, AimDir, MoveDir, PlayerPublic } from '../../shared/types';
+import { MoveDir, PlayerPublic } from '../../shared/types';
 import { controller } from '../game/controller';
 import { useGame } from '../game/useGame';
 import { IS_OFFLINE } from '../net/socket';
@@ -11,16 +11,12 @@ import { IconBolt, IconCheck, IconClose, IconMute, IconSound, IconWifiOff } from
 import { Results } from './Results';
 
 const MOVE_WORDS: Record<MoveDir, string> = { N: 'up', E: 'right', S: 'down', W: 'left' };
-const AIM_WORDS: Record<AimDir, string> = {
-  N: 'up',
-  NE: 'up-right',
-  E: 'right',
-  SE: 'down-right',
-  S: 'down',
-  SW: 'down-left',
-  W: 'left',
-  NW: 'up-left',
-};
+/** "37.5° ↘" style label for a free aim angle (0 = right, clockwise). */
+export function aimLabel(aim: number): string {
+  const arrows = ['→', '↘', '↓', '↙', '←', '↖', '↑', '↗'];
+  const deg = Number.isInteger(aim) ? String(aim) : aim.toFixed(1);
+  return `${deg}° ${arrows[Math.round(aim / 45) % 8]}`;
+}
 
 /** Seconds left in the planning window, written straight to the DOM every frame. */
 function useCountdown(barRef: React.RefObject<HTMLDivElement>, labelRef: React.RefObject<HTMLSpanElement>) {
@@ -128,12 +124,12 @@ function Dock() {
     detail = waitingOn > 0 ? `Waiting for ${waitingOn} more player${waitingOn > 1 ? 's' : ''}` : 'Resolving';
   } else {
     const move = m.plan.move ? `Move ${MOVE_WORDS[m.plan.move]}` : 'Stay put';
-    const aim = m.plan.aim ? `aim ${AIM_WORDS[m.plan.aim]}` : 'no aim';
+    const aim = m.plan.aim != null ? `aim ${aimLabel(m.plan.aim)}` : 'no aim';
     title = `${move} · ${aim}`;
     detail = m.plan.overcharge
       ? 'Overcharge armed: cuts through trails, one hit is a K.O.'
       : firstTurn
-        ? 'Tap a highlighted tile to move. Tap anywhere else to aim.'
+        ? 'Tap a highlighted tile to move. Drag anywhere to aim, any angle.'
         : '';
   }
 
@@ -141,9 +137,13 @@ function Dock() {
 
   return (
     <footer className="dock">
-      <div className="dock-status" aria-live="polite">
-        <div className="dock-title">{title}</div>
-        {detail && <div className="dock-detail">{detail}</div>}
+      <div className="dock-status">
+        {canPlan && <NudgeButton dir={-1} />}
+        <div className="dock-text" aria-live="polite">
+          <div className="dock-title">{title}</div>
+          {detail && <div className="dock-detail">{detail}</div>}
+        </div>
+        {canPlan && <NudgeButton dir={1} />}
       </div>
       <div className="dock-actions">
         <button
@@ -167,6 +167,43 @@ function Dock() {
         </button>
       </div>
     </footer>
+  );
+}
+
+/** Fine aim: tap for 0.5°, hold to sweep (speeds up the longer it is held). */
+function NudgeButton({ dir }: { dir: 1 | -1 }) {
+  const timer = useRef<number | null>(null);
+  const stop = () => {
+    if (timer.current != null) clearTimeout(timer.current);
+    timer.current = null;
+  };
+  useEffect(() => stop, []);
+  const start = (e: React.PointerEvent) => {
+    e.preventDefault();
+    stop();
+    controller.rotateAim(dir * 0.5);
+    let n = 0;
+    const tick = () => {
+      n++;
+      controller.rotateAim(dir * (n < 8 ? 0.5 : n < 20 ? 1 : 2.5));
+      timer.current = window.setTimeout(tick, 70);
+    };
+    timer.current = window.setTimeout(tick, 380);
+  };
+  return (
+    <button
+      className="nudge"
+      onPointerDown={start}
+      onPointerUp={stop}
+      onPointerLeave={stop}
+      onPointerCancel={stop}
+      onContextMenu={(e) => e.preventDefault()}
+      aria-label={dir > 0 ? 'Turn aim clockwise' : 'Turn aim anticlockwise'}
+    >
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+        {dir > 0 ? <path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5" /> : <path d="M4 12a8 8 0 1 0 2.3-5.7M4 4v5h5" />}
+      </svg>
+    </button>
   );
 }
 
@@ -219,9 +256,9 @@ export function Game() {
         e.preventDefault();
         controller.setMove(st.plan.move === moves[k] ? null : moves[k]);
       } else if (k === 'q' || k === 'e') {
-        const i = AIM_DIRS.indexOf(st.plan.aim ?? 'N');
-        controller.setAim(AIM_DIRS[(i + (k === 'e' ? 1 : 7)) % 8]);
-      } else if (k === 'o' || k === 'shift') {
+        // Q/E turn 1°, Shift for 5°; holding the key sweeps
+        controller.rotateAim((k === 'e' ? 1 : -1) * (e.shiftKey ? 5 : 1));
+      } else if (k === 'o') {
         controller.toggleOvercharge();
       } else if (k === ' ' || k === 'enter') {
         e.preventDefault();

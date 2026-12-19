@@ -23,23 +23,50 @@ npm start            # production server (serves the built client on :3000)
 
 | Rule | Detail |
 | --- | --- |
-| Grid | 11×11, 4-fold rotationally symmetric (fair for every spawn). Centre is always a pillar. |
-| Turn | 8s to plan (10s on turn 1). Choose a **move** (N/E/S/W/stay) and an **aim** (8 directions), then lock in. The turn resolves early once everyone has locked in. |
+| Maps | Ten hand-built 11×11 maps (see below), dealt in shuffled rotation. Each is 4-fold rotationally symmetric, so every spawn plays the same geometry. |
+| Turn | 8s to plan (10s on turn 1). Choose a **move** (N/E/S/W/stay) and a **free aim**: any angle, in 0.5° steps. Then lock in. The turn resolves early once everyone has locked in. |
 | Moves | Resolved simultaneously. Two players contesting a tile, players swapping tiles, or a player moving into one who stays are all bumped back. |
-| Lasers | Fire from post-move positions and travel one tile per tick. They reflect off walls and `/` `\` mirrors, and pillars absorb them. |
-| Laser trails | An opponent's earlier trail **blocks** your beam. Beams entering the same tile on the same tick **clash**. Your own beam can't hit you until it has left your tile. |
+| Lasers | Fire from post-move positions at one tile per tick. They reflect off walls and `/` `\` mirrors at the true mirror angle (angle in = angle out), and pillars absorb them. |
+| Laser trails | Where your beam crosses an opponent's earlier trail, it is **blocked**. Two beams reaching the same point within half a tick **clash**. Your own beam can hit you after its first ricochet; the aim preview warns you. |
 | Damage | 2 HP. A normal hit does 1 damage. From **turn 7: sudden death**, and every hit is a KO. |
 | ⚡ Overcharge | Once per match. Slices through laser trails and opposing beams, and any hit is an **instant KO**. |
 | Endings | Last one standing wins. On a mutual KO, whoever fell **last** wins (photo finish). After 10 turns: most HP wins, then most damage dealt. |
+
+## Maps
+
+Every match is played on one of ten hand-built maps. No map is random: each was laid out around one idea, then its mirror orientations were chosen by an exhaustive search scored on the analyser below, and every map is re-checked by the test suite (`tests/maps.test.ts`).
+
+| Map | Idea |
+| --- | --- |
+| Crossroads | Pillars cut the side lanes, four mirrors guard the middle. The teaching map. |
+| Diamond | A ring of mirrors turns the core into a reflector. |
+| Prism | Eight mirror facets circle the core. |
+| Rim | Open floor, every mirror set into the wall. Long, clean rebounds. |
+| Hall of Mirrors | A mirror grid around every corner. |
+| Fortress | Every corner behind a wall with one mirror window. |
+| Bastion | A keep in the centre with mirrored corners. |
+| Pinwheel | Mirror blades spin off the core. |
+| Gauntlet | A wall in front of every side, lanes along the rim. |
+| Kaleidoscope | Sixteen mirrors and nowhere to hide. |
+
+What the analyser (`src/shared/mapCheck.ts`) checks on every map:
+- 4-fold rotational symmetry, every floor tile reachable, room to move at every spawn
+- no straight shot between any two spawns: the opening shot is always a bank shot
+- every spawn can reach every other spawn through at least 3 separate angle windows, but those windows cover only 1.2–9% of the circle, so aiming is a skill
+- at least one landing shot between every pair uses a mirror, and every mirror on the board is part of a shot that can land from a spawn area (no decorative mirrors)
+- at most 20% of angles from a spawn come back and hit the shooter
+
+Maps are plain ASCII grids in `src/shared/maps.ts`; a new map is one entry there and has to pass the same checks.
 
 ## Architecture
 
 ```
 src/
   shared/      deterministic game core, used by both server and client
-    physics.ts   grid laser stepping (walls, mirrors, pillars, budgets)
+    physics.ts   free-aim ray tracer (walls, mirrors, pillars, players, budgets)
     resolve.ts   simultaneous move + beam resolution, damage, outcome
-    arena.ts     seeded symmetric arena generator
+    maps.ts      the ten hand-built maps (ASCII grids) and the map rotation
+    mapCheck.ts  map analyser: symmetry, shot windows, mirror usage, self-hit risk
     types.ts     protocol + socket event maps
   server/      Node + Express + Socket.io (authoritative)
     match.ts     match state machine: hidden plans, timers, resolution, reconnects
@@ -70,7 +97,7 @@ A physical board game on a dark table, styled like a sports broadcast rather tha
 - **Type**: Barlow Condensed (display, scores, callouts) and Inter (interface), bundled with `@fontsource` so canvas exports render the same everywhere.
 - **Team colours**: blue `#3A7BFF`, coral `#FF5247`, green `#14A874`, violet `#9D6BFF` (`PLAYER_COLORS`). Overcharge is orange `#FF8A1F`.
 - **Callouts** (turn, hit, K.O., winner) are slanted broadcast plates drawn on the canvas, so screen recordings capture them.
-- **Controls**: tap a highlighted tile to move, tap anywhere else on the board to aim, then lock in. Keyboard: WASD, Q/E, O, Space.
+- **Controls**: tap a highlighted tile to move; drag anywhere on the board to aim at any angle (an aim ring shows the exact degree). The two rotate buttons in the dock fine-tune by 0.5° per tap and sweep when held. Keyboard: WASD to move, Q/E to turn 1° (Shift for 5°), O, Space.
 
 ## Viral features
 - **Global country leaderboard.** Live via socket broadcast and `GET /api/leaderboard`. Ranked = matches with 2+ humans. Set `COUNT_BOT_MATCHES=1` to count bot games too.

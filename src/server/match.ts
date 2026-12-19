@@ -1,5 +1,6 @@
 import type { Server } from 'socket.io';
-import { generateArena } from '../shared/arena';
+import { drawMap } from '../shared/maps';
+import { normalizeAim } from '../shared/physics';
 import {
   ANIM,
   FIRST_TURN_PLAN_MS,
@@ -13,7 +14,6 @@ import {
 import { mulberry32, randomSeed } from '../shared/rng';
 import { decideOutcome, resolveTurn } from '../shared/resolve';
 import {
-  AIM_DIRS,
   Arena,
   BotDifficulty,
   ClientToServer,
@@ -22,7 +22,6 @@ import {
   MatchSyncPayload,
   MOVE_VECS,
   MoveDir,
-  AimDir,
   Plan,
   PlanPayload,
   PlayerPublic,
@@ -50,7 +49,7 @@ const INTRO_MS = 2600;
 
 function sanitizePlan(p: PlanPayload): Plan {
   const move = p.move && p.move in MOVE_VECS ? (p.move as MoveDir) : null;
-  const aim = p.aim && (AIM_DIRS as string[]).includes(p.aim) ? (p.aim as AimDir) : null;
+  const aim = typeof p.aim === 'number' && Number.isFinite(p.aim) ? normalizeAim(p.aim) : null;
   return { move, aim, overcharge: p.overcharge === true };
 }
 
@@ -87,7 +86,7 @@ export class Match {
     this.id = `m_${seed.toString(36)}${Date.now().toString(36).slice(-4)}`;
     this.room = `match:${this.id}`;
     this.rand = mulberry32(seed ^ 0x9e3779b9);
-    this.arena = generateArena(seed);
+    this.arena = { ...drawMap(this.rand), seed };
     this.players = entrants.map((e, slot) => ({
       id: e.playerId,
       name: e.name,

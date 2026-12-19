@@ -157,14 +157,14 @@ function HowTo() {
           <span className="step-n">1</span>
           <div>
             <b>Plan in secret</b>
-            <p>Tap a highlighted tile to move. Tap anywhere else to aim. Then lock in.</p>
+            <p>Tap a highlighted tile to move. Drag anywhere to aim, at any angle. Then lock in.</p>
           </div>
         </li>
         <li>
           <span className="step-n">2</span>
           <div>
             <b>Everyone fires at once</b>
-            <p>Lasers bounce off walls and mirrors. An opponent's trail blocks your beam.</p>
+            <p>Lasers bounce off walls and mirrors at true angles. An opponent's trail blocks your beam.</p>
           </div>
         </li>
         <li>

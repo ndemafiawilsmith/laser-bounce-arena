@@ -1,7 +1,7 @@
 import { inBounds, isWalkable } from '../../shared/arena';
 import { ANIM, MAX_TURNS, SUDDEN_DEATH_TURN } from '../../shared/constants';
 import { countryName } from '../../shared/countries';
-import { traceBeam } from '../../shared/physics';
+import { centre, traceRay } from '../../shared/physics';
 import { BeamPoint, MOVE_VECS, MoveDir, PlayerPublic, Vec } from '../../shared/types';
 import { AnimState, applyPlanMove, GameController, MatchState } from '../game/controller';
 import { sfx } from '../game/sfx';
@@ -77,6 +77,8 @@ export class Renderer {
   private bannerTurn = -1;
   private hover: Vec | null = null;
   private dragging = false;
+  /** Pointer went down on a move tile: a tap moves, a drag turns into aiming. */
+  private pendingTap: { cell: Vec; x: number; y: number } | null = null;
   private ro: ResizeObserver;
 
   constructor(
@@ -139,31 +141,41 @@ export class Renderer {
     sfx.unlock();
     const p = this.toCell(e);
     const m = this.ctl.state.match;
-    if (!p || !m) return;
+    if (!p || !m || !this.ctl.canPlan()) return;
     const me = m.players.find((x) => x.id === m.youId);
     if (!me) return;
+    this.canvas.setPointerCapture?.(e.pointerId);
     const cx = Math.floor(p.fx);
     const cy = Math.floor(p.fy);
     const manhattan = Math.abs(cx - me.pos.x) + Math.abs(cy - me.pos.y);
     if (inBounds(m.arena, cx, cy) && manhattan <= 1) {
-      this.ctl.tapCell({ x: cx, y: cy });
+      this.pendingTap = { cell: { x: cx, y: cy }, x: e.clientX, y: e.clientY };
       return;
     }
     this.dragging = true;
-    this.canvas.setPointerCapture?.(e.pointerId);
-    this.ctl.aimToward(p.fx, p.fy);
+    this.aim(p);
   };
 
   private onMove = (e: PointerEvent) => {
     const p = this.toCell(e);
     if (!p) return;
     this.hover = { x: Math.floor(p.fx), y: Math.floor(p.fy) };
-    if (this.dragging) this.ctl.aimToward(p.fx, p.fy);
+    if (this.pendingTap && Math.hypot(e.clientX - this.pendingTap.x, e.clientY - this.pendingTap.y) > 10) {
+      this.pendingTap = null;
+      this.dragging = true;
+    }
+    if (this.dragging) this.aim(p);
   };
 
   private onUp = () => {
+    if (this.pendingTap) this.ctl.tapCell(this.pendingTap.cell);
+    this.pendingTap = null;
     this.dragging = false;
   };
+
+  private aim(p: { fx: number; fy: number }) {
+    this.ctl.aimToward(p.fx, p.fy);
+  }
 
   private onLeave = () => {
     this.hover = null;
@@ -356,15 +368,18 @@ export class Renderer {
           ctx.setLineDash([]);
         }
       }
-      if (m.plan.aim) {
+      if (m.plan.aim != null) {
         const overcharge = m.plan.overcharge && !me.overchargeUsed;
-        const stop = (c: Vec & { canHitShooter: boolean }) =>
-          occupied.has(`${c.x},${c.y}`) || (c.x === dest.x && c.y === dest.y && c.canHitShooter);
-        const { beam, stoppedAt } = traceBeam(m.arena, dest, m.plan.aim, overcharge, stop);
-        drawAimPreview(ctx, L, beam.points, me.color, overcharge, now);
-        if (stoppedAt) {
-          const self = stoppedAt.x === dest.x && stoppedAt.y === dest.y;
-          this.drawReticle(L, stoppedAt.x + 0.5, stoppedAt.y + 0.5, self ? PALETTE.danger : PALETTE.ink, now, self ? 'HITS YOU' : '');
+        const targets = m.players
+          .filter((p) => p.alive)
+          .map((p) => ({ id: p.id, ...centre(p.id === me.id ? dest : p.pos) }));
+        const path = traceRay(m.arena, dest, m.plan.aim, overcharge, { targets, shooterId: me.id });
+        drawAimPreview(ctx, L, path.points, me.color, overcharge, now);
+        this.drawProtractor(m, L, dest, m.plan.aim, me.color, now);
+        if (path.end === 'hit' && path.hitId) {
+          const self = path.hitId === me.id;
+          const tgt = self ? dest : m.players.find((p) => p.id === path.hitId)!.pos;
+          this.drawReticle(L, tgt.x + 0.5, tgt.y + 0.5, self ? PALETTE.danger : PALETTE.ink, now, self ? 'HITS YOU' : '');
         }
       }
       if (m.plan.move) {
@@ -376,6 +391,73 @@ export class Renderer {
       if (!p.alive) continue;
       drawToken(ctx, L, p.pos.x + 0.5, p.pos.y + 0.5, this.tokenFor(m, p), now);
     }
+  }
+
+  /**
+   * Aim ring around the shooter: compass ticks, a handle on the aim angle and a degree
+   * readout. Fully visible while aiming, then fades to a faint ring.
+   */
+  private drawProtractor(m: MatchState, L: Layout, at: Vec, aim: number, color: string, now: number) {
+    if (m.locked) return;
+    const ctx = this.ctx;
+    const since = now - this.ctl.aimTouchedAt;
+    const active = this.dragging || since < 900;
+    const k = active ? 1 : Math.max(0.28, 1 - (since - 900) / 500);
+    const cx = L.ox + (at.x + 0.5) * L.cell;
+    const cy = L.oy + (at.y + 0.5) * L.cell;
+    const r = L.cell * 0.95;
+    const rad = (aim * Math.PI) / 180;
+    ctx.save();
+    ctx.globalAlpha = k;
+    ctx.strokeStyle = hexA(PALETTE.ink, 0.28);
+    ctx.lineWidth = Math.max(1, L.cell * 0.025);
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.stroke();
+    for (let i = 0; i < 24; i++) {
+      const a = (i * Math.PI) / 12;
+      const major = i % 6 === 0;
+      const r0 = r - L.cell * (major ? 0.16 : 0.08);
+      ctx.strokeStyle = hexA(PALETTE.ink, major ? 0.55 : 0.3);
+      ctx.lineWidth = Math.max(1, L.cell * (major ? 0.035 : 0.022));
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
+      ctx.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+      ctx.stroke();
+    }
+    // handle
+    const hx = cx + Math.cos(rad) * r;
+    const hy = cy + Math.sin(rad) * r;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(hx, hy, L.cell * 0.15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(hx, hy, L.cell * 0.105, 0, Math.PI * 2);
+    ctx.fill();
+    if (active) {
+      // readout on the far side of the ring from the beam, so the finger and line stay clear
+      const label = `${Number.isInteger(aim) ? aim : aim.toFixed(1)}°`;
+      ctx.font = `700 ${Math.round(L.cell * 0.3)}px ${UI_FONT}`;
+      const tw = ctx.measureText(label).width + L.cell * 0.24;
+      const th = L.cell * 0.42;
+      // keep the pill on the board
+      const minX = L.ox + tw / 2 + L.cell * 0.1;
+      const maxX = L.ox + m.arena.w * L.cell - tw / 2 - L.cell * 0.1;
+      const minY = L.oy + th / 2 + L.cell * 0.1;
+      const maxY = L.oy + m.arena.h * L.cell - th / 2 - L.cell * 0.1;
+      const lx = Math.min(maxX, Math.max(minX, cx - Math.cos(rad) * (r + L.cell * 0.45)));
+      const ly = Math.min(maxY, Math.max(minY, cy - Math.sin(rad) * (r + L.cell * 0.45)));
+      ctx.fillStyle = PALETTE.ink;
+      roundRect(ctx, lx - tw / 2, ly - th / 2, tw, th, th / 2);
+      ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, lx, ly + L.cell * 0.01);
+    }
+    ctx.restore();
   }
 
   private drawReticle(L: Layout, x: number, y: number, color: string, now: number, label: string) {
@@ -572,7 +654,8 @@ export class Renderer {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     const top = this.h / 2 - (rows * cardH + (rows - 1) * gapY) / 2;
-    ctx.fillText(m.mode === 'bots' ? 'PRACTICE MATCH' : 'MATCH FOUND', this.w / 2, top - size * 0.07);
+    const mapName = m.arena.mapName ? ` · ${m.arena.mapName.toUpperCase()}` : '';
+    ctx.fillText(`${m.mode === 'bots' ? 'PRACTICE MATCH' : 'MATCH FOUND'}${mapName}`, this.w / 2, top - size * 0.07);
 
     m.players.forEach((p, i) => {
       const col = i % cols;

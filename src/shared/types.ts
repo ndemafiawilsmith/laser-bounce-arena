@@ -24,30 +24,19 @@ export interface Arena {
   cells: Cell[];
   spawns: Vec[];
   seed: number;
+  /** Hand-built map this arena came from (see shared/maps.ts). */
+  mapId?: string;
+  mapName?: string;
 }
 
 /** Orthogonal moves (plus "stay" = null). */
 export type MoveDir = 'N' | 'E' | 'S' | 'W';
-/** Laser aim: 8 directions. */
-export type AimDir = 'N' | 'NE' | 'E' | 'SE' | 'S' | 'SW' | 'W' | 'NW';
 
 export const MOVE_VECS: Record<MoveDir, Vec> = {
   N: { x: 0, y: -1 },
   E: { x: 1, y: 0 },
   S: { x: 0, y: 1 },
   W: { x: -1, y: 0 },
-};
-
-export const AIM_DIRS: AimDir[] = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
-export const AIM_VECS: Record<AimDir, Vec> = {
-  N: { x: 0, y: -1 },
-  NE: { x: 1, y: -1 },
-  E: { x: 1, y: 0 },
-  SE: { x: 1, y: 1 },
-  S: { x: 0, y: 1 },
-  SW: { x: -1, y: 1 },
-  W: { x: -1, y: 0 },
-  NW: { x: -1, y: -1 },
 };
 
 // ---------- Players & plans ----------
@@ -70,7 +59,8 @@ export interface PlayerPublic {
 /** A player's secret plan for one turn. */
 export interface Plan {
   move: MoveDir | null;
-  aim: AimDir | null;
+  /** Laser angle in degrees, 0 = east, clockwise (90 = south). Free aim, 0.5° steps. */
+  aim: number | null;
   overcharge: boolean;
 }
 

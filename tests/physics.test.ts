@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { generateArena, idx } from '../src/shared/arena';
-import { traceBeam } from '../src/shared/physics';
+import { idx } from '../src/shared/arena';
+import { aimVector, normalizeAim, traceRay } from '../src/shared/physics';
 import { decideOutcome, resolveMoves, resolveTurn, ResolverPlayer } from '../src/shared/resolve';
 import { Arena, Cell, Plan } from '../src/shared/types';
-import { MAX_HP, SUDDEN_DEATH_TURN } from '../src/shared/constants';
+import { LASER, MAX_HP, SUDDEN_DEATH_TURN } from '../src/shared/constants';
 
 function emptyArena(w = 11, h = 11): Arena {
   return { w, h, cells: new Array(w * h).fill(Cell.Empty), spawns: [], seed: 0 };
@@ -15,53 +15,86 @@ function player(id: string, x: number, y: number, hp = MAX_HP): ResolverPlayer {
 
 const plan = (p: Partial<Plan>): Plan => ({ move: null, aim: null, overcharge: false, ...p });
 
-describe('laser physics', () => {
-  it('ricochets off walls at constant speed', () => {
-    const a = emptyArena();
-    const { beam, cells } = traceBeam(a, { x: 1, y: 5 }, 'E', false);
-    // reaches the east wall column at tick 9, bounces, comes back into the same cell at tick 10
-    expect(cells[8]).toMatchObject({ x: 10, y: 5, t: 9 });
-    expect(cells[9]).toMatchObject({ x: 10, y: 5, t: 10 });
-    expect(cells[10]).toMatchObject({ x: 9, y: 5, t: 11 });
-    const bouncePt = beam.points.find((p) => p.bounce)!;
-    expect(bouncePt).toMatchObject({ x: 11, y: 5.5, t: 9.5 });
+describe('laser physics (free aim)', () => {
+  it('normalises aims to 0.5° steps in [0, 360)', () => {
+    expect(normalizeAim(-90)).toBe(270);
+    expect(normalizeAim(359.9)).toBe(0);
+    expect(normalizeAim(12.26)).toBe(12.5);
+    expect(normalizeAim(720 + 45)).toBe(45);
   });
 
-  it('reflects diagonals off walls on one axis only', () => {
+  it('ricochets straight back off a wall at constant speed', () => {
     const a = emptyArena();
-    const { cells } = traceBeam(a, { x: 9, y: 5 }, 'NE', false);
-    expect(cells[0]).toMatchObject({ x: 10, y: 4 });
-    expect(cells[1]).toMatchObject({ x: 10, y: 3 }); // dx flipped at wall, dy continues
-    expect(cells[2]).toMatchObject({ x: 9, y: 2 });
+    const me = { id: 'me', x: 1.5, y: 5.5 };
+    const path = traceRay(a, { x: 1, y: 5 }, 0, false, { targets: [me], shooterId: 'me' });
+    expect(path.points[1]).toMatchObject({ x: 11, y: 5.5, t: 9.5, bounce: true });
+    // comes all the way back and hits the shooter (immune only before the first ricochet)
+    expect(path.end).toBe('hit');
+    expect(path.hitId).toBe('me');
+    expect(path.endT).toBeCloseTo(9.5 + 9.5 - 0.36, 6);
+  });
+
+  it('reflects any angle off a wall: angle in equals angle out', () => {
+    const a = emptyArena();
+    const path = traceRay(a, { x: 5, y: 5 }, 30, false);
+    const [p0, p1, p2] = path.points;
+    expect(p1.bounce).toBe(true);
+    expect(p1.x).toBeCloseTo(11, 9); // east wall
+    const inSlope = (p1.y - p0.y) / (p1.x - p0.x);
+    const outSlope = (p2.y - p1.y) / (p2.x - p1.x);
+    expect(outSlope).toBeCloseTo(-inSlope, 9);
+    expect(Math.sign(p2.y - p1.y)).toBe(Math.sign(p1.y - p0.y));
+    expect(Math.sign(p2.x - p1.x)).toBe(-Math.sign(p1.x - p0.x));
   });
 
   it('reflects off "/" and "\\" mirrors', () => {
     const a = emptyArena();
     a.cells[idx(a, 5, 5)] = Cell.MirrorSlash;
     a.cells[idx(a, 5, 2)] = Cell.MirrorBack;
-    const { cells } = traceBeam(a, { x: 1, y: 5 }, 'E', false);
+    const path = traceRay(a, { x: 1, y: 5 }, 0, false);
     // hits "/" at (5,5) → turns north → hits "\" at (5,2) → turns west
-    expect(cells[3]).toMatchObject({ x: 5, y: 5 });
-    expect(cells[4]).toMatchObject({ x: 5, y: 4 });
-    expect(cells[6]).toMatchObject({ x: 5, y: 2 });
-    expect(cells[7]).toMatchObject({ x: 4, y: 2 });
+    expect(path.points[1]).toMatchObject({ x: 5.5, y: 5.5, bounce: true });
+    expect(path.points[2].x).toBeCloseTo(5.5, 9);
+    expect(path.points[2].y).toBeCloseTo(2.5, 9);
+    expect(path.points[3].x).toBe(0);
+  });
+
+  it('mirrors reflect off-axis shots by the true mirror angle', () => {
+    const a = emptyArena();
+    a.cells[idx(a, 5, 5)] = Cell.MirrorSlash;
+    const path = traceRay(a, { x: 1, y: 5 }, 3, false);
+    const [, p1, p2] = path.points;
+    const d = aimVector(3);
+    // "/" maps (dx, dy) → (-dy, -dx)
+    const len = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    expect((p2.x - p1.x) / len).toBeCloseTo(-d.y, 9);
+    expect((p2.y - p1.y) / len).toBeCloseTo(-d.x, 9);
+  });
+
+  it('can slip past a mirror end it only grazes', () => {
+    const a = emptyArena();
+    a.cells[idx(a, 5, 5)] = Cell.MirrorBack;
+    // crosses the mirror's line at x≈5.06, just short of where the bar starts (5.13)
+    const path = traceRay(a, { x: 1, y: 5 }, 353, false);
+    expect(path.points[1].x).toBeCloseTo(11, 9);
+    // two degrees flatter and it catches the end of the bar
+    const caught = traceRay(a, { x: 1, y: 5 }, 355, false);
+    expect(caught.points[1].x).toBeLessThan(6);
   });
 
   it('is absorbed by pillars', () => {
     const a = emptyArena();
     a.cells[idx(a, 4, 5)] = Cell.Pillar;
-    const { beam, cells } = traceBeam(a, { x: 1, y: 5 }, 'E', false);
-    expect(cells.length).toBe(2);
-    expect(beam.end).toBe('absorbed');
+    const path = traceRay(a, { x: 1, y: 5 }, 0, false);
+    expect(path.end).toBe('absorbed');
+    expect(path.points[1].x).toBeCloseTo(4.1, 9);
   });
 
-  it('does not self-hit on an immediate wall bounce, but can after leaving', () => {
+  it('fizzles after its bounce budget', () => {
     const a = emptyArena();
-    const r1 = traceBeam(a, { x: 10, y: 5 }, 'E', false, (c) => c.x === 10 && c.y === 5 && c.canHitShooter);
-    // no self-hit on the tick-1 wall bounce; only after a full lap of the arena
-    expect(r1.stoppedAt?.t).toBe(22);
-    const r2 = traceBeam(a, { x: 9, y: 5 }, 'E', false, (c) => c.x === 9 && c.y === 5 && c.canHitShooter);
-    expect(r2.stoppedAt).toMatchObject({ t: 3 });
+    const path = traceRay(a, { x: 5, y: 5 }, 17.5, false);
+    expect(path.end).toBe('fizzle');
+    expect(path.bounces).toBeLessThanOrEqual(LASER.maxBounces);
   });
 });
 
@@ -101,7 +134,7 @@ describe('turn resolution', () => {
       arena: a,
       turn: 1,
       players: [player('a', 1, 5), player('b', 8, 5)],
-      plans: { a: plan({ aim: 'E' }) },
+      plans: { a: plan({ aim: 0 }) },
     });
     expect(res.hits).toHaveLength(1);
     expect(res.hp.b).toBe(MAX_HP - 1);
@@ -115,7 +148,7 @@ describe('turn resolution', () => {
       arena: a,
       turn: 1,
       players: [player('a', 0, 3), player('b', 5, 6), player('c', 9, 3)],
-      plans: { a: plan({ aim: 'E' }), b: plan({ aim: 'N' }) },
+      plans: { a: plan({ aim: 0 }), b: plan({ aim: 270 }) },
     });
     expect(res.beams[0].end).toBe('blocked');
     expect(res.hits.filter((h) => h.targetId === 'c')).toHaveLength(0);
@@ -127,7 +160,7 @@ describe('turn resolution', () => {
       arena: a,
       turn: 1,
       players: [player('a', 0, 3), player('b', 5, 6), player('c', 9, 3)],
-      plans: { a: plan({ aim: 'E', overcharge: true }), b: plan({ aim: 'N' }) },
+      plans: { a: plan({ aim: 0, overcharge: true }), b: plan({ aim: 270 }) },
     });
     const hit = res.hits.find((h) => h.targetId === 'c')!;
     expect(hit.overcharge).toBe(true);
@@ -141,7 +174,7 @@ describe('turn resolution', () => {
       arena: a,
       turn: 1,
       players: [player('a', 1, 5), player('b', 9, 5)],
-      plans: { a: plan({ aim: 'E' }), b: plan({ aim: 'W' }) },
+      plans: { a: plan({ aim: 0 }), b: plan({ aim: 180 }) },
     });
     expect(res.hits).toHaveLength(0);
     expect(res.beams.map((b) => b.end).sort()).toEqual(['clash', 'clash']);
@@ -153,7 +186,7 @@ describe('turn resolution', () => {
       arena: a,
       turn: SUDDEN_DEATH_TURN,
       players: [player('a', 1, 5), player('b', 8, 5)],
-      plans: { a: plan({ aim: 'E' }) },
+      plans: { a: plan({ aim: 0 }) },
     });
     expect(res.hp.b).toBe(0);
     expect(decideOutcome(res, ['a', 'b'], {})).toEqual({ over: true, winnerId: 'a', reason: 'knockout' });
@@ -161,34 +194,47 @@ describe('turn resolution', () => {
 
   it('photo finish: last player standing longest wins a mutual KO', () => {
     const a = emptyArena();
-    // a shoots straight at b (lands tick 8). b banks a 2-mirror shot around the arena (lands tick 16).
+    // a shoots straight at b (lands t≈7.6). b banks a 2-mirror shot around the arena (lands t≈15.6).
     a.cells[idx(a, 9, 1)] = Cell.MirrorBack;
     a.cells[idx(a, 1, 1)] = Cell.MirrorSlash;
     const res = resolveTurn({
       arena: a,
       turn: SUDDEN_DEATH_TURN,
       players: [player('a', 1, 5), player('b', 9, 5)],
-      plans: { a: plan({ aim: 'E' }), b: plan({ aim: 'N' }) },
+      plans: { a: plan({ aim: 0 }), b: plan({ aim: 270 }) },
     });
-    expect(res.hits.map((h) => [h.targetId, h.tick])).toEqual([
-      ['b', 8],
-      ['a', 16],
-    ]);
+    expect(res.hits.map((h) => h.targetId)).toEqual(['b', 'a']);
+    expect(res.hits[0].tick).toBeCloseTo(7.64, 6);
+    expect(res.hits[1].tick).toBeCloseTo(15.64, 6);
     expect(res.beams[1].bounces).toBe(2);
     expect(decideOutcome(res, ['a', 'b'], {})).toEqual({ over: true, winnerId: 'a', reason: 'photo-finish' });
   });
 });
 
-describe('arena generation', () => {
-  it('is deterministic, symmetric and keeps spawns open', () => {
-    for (let seed = 1; seed < 60; seed++) {
-      const a = generateArena(seed);
-      const b = generateArena(seed);
-      expect(a.cells).toEqual(b.cells);
-      for (const s of a.spawns) expect(a.cells[idx(a, s.x, s.y)]).toBe(Cell.Empty);
-      const mirrors = a.cells.filter((c) => c === Cell.MirrorSlash || c === Cell.MirrorBack).length;
-      expect(mirrors % 4).toBe(0);
-      expect(a.cells[idx(a, 5, 5)]).toBe(Cell.Pillar);
-    }
+describe('beam meeting rules', () => {
+  it('beams crossing at the same moment clash', () => {
+    const a = emptyArena();
+    // a reaches (5.5, 3.5) at t=5, b reaches it at t=4.5: close enough to meet
+    const res = resolveTurn({
+      arena: a,
+      turn: 1,
+      players: [player('a', 0, 3), player('b', 5, 8), player('c', 9, 3), player('d', 5, 0)],
+      plans: { a: plan({ aim: 0 }), b: plan({ aim: 270 }) },
+    });
+    expect(res.beams.map((b) => b.end)).toEqual(['clash', 'clash']);
+    expect(res.hits).toHaveLength(0);
+  });
+
+  it('a stopped beam never reaches its target', () => {
+    const a = emptyArena();
+    const res = resolveTurn({
+      arena: a,
+      turn: 1,
+      players: [player('a', 0, 3), player('b', 5, 6), player('c', 9, 3)],
+      plans: { a: plan({ aim: 0 }), b: plan({ aim: 270 }) },
+    });
+    const beam = res.beams[0];
+    expect(beam.end).toBe('blocked');
+    expect(beam.points[beam.points.length - 1].x).toBeCloseTo(5.5, 6);
   });
 });
