@@ -1,0 +1,40 @@
+# Builds the static offline demo (bot matches run in-browser) and publishes it to the
+# gh-pages branch. Set the repository variable SERVER_URL to point the Pages build at a
+# live game server instead (enables online matchmaking + global leaderboard).
+name: Deploy GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: Build static site
+        run: |
+          if [ -n "${{ vars.SERVER_URL }}" ]; then
+            VITE_SERVER_URL="${{ vars.SERVER_URL }}" VITE_BASE="/${{ github.event.repository.name }}/" npx vite build
+          else
+            VITE_BASE="/${{ github.event.repository.name }}/" npm run build:pages
+          fi
+      - uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./dist/client
+          force_orphan: true

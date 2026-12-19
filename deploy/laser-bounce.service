@@ -1,0 +1,18 @@
+# /etc/systemd/system/laser-bounce.service
+[Unit]
+Description=Laser Bounce Arena game server
+After=network.target
+
+[Service]
+Type=simple
+User=www-data
+WorkingDirectory=/opt/laser-bounce-arena
+Environment=NODE_ENV=production
+Environment=PORT=3000
+Environment=HOST=127.0.0.1
+ExecStart=/usr/bin/node dist/server/index.js
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
